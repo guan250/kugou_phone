@@ -3225,30 +3225,60 @@ button,
 }
 
 .tp-worldbook-book {
-    padding: 5px 9px 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    padding: 11px 12px;
     border: 1px solid var(--tp-line);
     border-radius: 12px;
     background: color-mix(in srgb, var(--tp-input) 70%, transparent);
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
 }
+
+.tp-worldbook-book strong, .tp-worldbook-entries .tp-check-row strong { font-size: 14px; }
+.tp-worldbook-book small, .tp-worldbook-entries .tp-check-row small {
+    display: block;
+    color: var(--tp-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+.tp-worldbook-book > span + span {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    font-size: 13px;
+    color: var(--tp-accent);
+}
+.tp-worldbook-book .tp-icon { width: 15px; height: 15px; }
+.tp-book-editor .tp-header-copy p { font-size: 13px; }
+.tp-book-tools { padding: 4px 14px 8px; }
+.tp-book-count { color: var(--tp-muted); font-size: 12px; }
+.tp-book-count b { color: var(--tp-text); }
 
 .tp-worldbook-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
-    padding: 0 0 8px 25px;
+    gap: 6px;
+    margin: 10px 0;
 }
 
 .tp-worldbook-actions .tp-mini-button {
-    min-height: 29px;
+    min-height: 38px;
     padding: 0 8px;
-    font-size: 9px;
+    font-size: 12px;
 }
 
-.tp-worldbook-entries {
-    margin-left: 25px;
-    padding-left: 8px;
-    border-left: 1px solid var(--tp-line);
+.tp-worldbook-entries .tp-check-row {
+    align-items: center;
+    gap: 12px;
+    padding: 13px 4px;
+    border-top: 1px solid var(--tp-line);
 }
+.tp-worldbook-entries input { width: 21px; height: 21px; margin: 0; }
 
 .tp-wx-shell {
     --wx-green: #07c160;

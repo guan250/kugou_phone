@@ -63,6 +63,7 @@ export function createScopeFields({ getContext, getDraft, escapeHtml, bookPrefix
             const books = await getWorldbookCatalog(getContext());
             if (!container.isConnected || draft !== getDraft()) return;
             container.innerHTML = books.map(book => {
+                if (book.loadFailed) return `<p>${escapeHtml(book.name)} 读取失败，请返回后重试</p>`;
                 const picked = draft.worldbookSelection.find(item => item.name === book.name)?.entries || [];
                 return `<details data-book="${escapeHtml(book.name)}" ${picked.length ? 'open' : ''}>
                     <summary>${escapeHtml(book.name)}</summary>
@@ -75,7 +76,7 @@ export function createScopeFields({ getContext, getDraft, escapeHtml, bookPrefix
             }).join('') || '没有可用的世界书';
             const selectedCount = draft.worldbookSelection.reduce((sum, book) => sum + book.entries.length, 0);
             const missing = selectedCount - container.querySelectorAll('input:checked').length;
-            if (missing > 0) {
+            if (missing > 0 && !books.some(book => book.loadFailed)) {
                 container.insertAdjacentHTML('afterbegin',
                     `<button type="button" data-action="${bookPrefix}-drop-missing">移除 ${missing} 条失效的选择</button>`);
             }

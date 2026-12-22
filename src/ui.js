@@ -21,6 +21,8 @@ import { requestZhihuAnswers, zhihuTarget } from './zhihu.js';
 import {
     MAX_LAUNCHER_SIZE, MAX_LORE_CONTENT_CHARS, MAX_ZHIHU_COMMENT_CHARS,
     MIN_LAUNCHER_SIZE,
+    MAX_SELECTED_BOOKS,
+    MAX_SELECTED_ENTRIES,
 } from './store.js';
 import {
     PHONE_RECORD_MARK,
@@ -277,6 +279,7 @@ export function createTidePhone({ store, getContext, version }) {
         worldbooksError: '',
         worldbooksToken: 0,
         worldbookFilter: '',
+        worldbookEditor: null,
         presetPicks: null,
         presetChanged: false,
     };
@@ -1517,6 +1520,7 @@ export function createTidePhone({ store, getContext, version }) {
     }
 
     function renderLoginScope() {
+        if (state.worldbookEditor) return renderWorldbookEditor();
         const scope = state.loginScope;
         const max = Math.max(0, (getContext()?.chat?.length || 0) - 1);
         return `<section class="tp-app tp-wx-shell">
@@ -2094,20 +2098,88 @@ export function createTidePhone({ store, getContext, version }) {
         return state.settingsApp ? appSettings.save(state.settingsApp, name, value) : store.updateSettings({ [name]: value });
     }
 
-    function getWorldbookSelection(bookName) {
-        const source = editingLoginScope() ? state.loginScope : editedSettings();
-        return source.worldbookSelection.find(item => item.name === bookName) || null;
+    function matchesWorldbookEntry(entry, keyword) {
+        return entry.title.toLowerCase().includes(keyword)
+            || entry.keys.some(key => key.toLowerCase().includes(keyword))
+            || entry.content.toLowerCase().includes(keyword);
     }
 
-    function setWorldbookSelection(bookName, entries) {
-        const update = data => {
-            data.worldbookSelection = data.worldbookSelection.filter(item => item.name !== bookName);
-            if (entries.length) data.worldbookSelection.push({ name: bookName, entries: [...new Set(entries)] });
+    async function openWorldbookEditor(target) {
+        const name = target.dataset.worldbook;
+        const index = state.worldbooks.findIndex(book => book.name === name);
+        let book = state.worldbooks[index];
+        if (!book || state.worldbooksLoading) return;
+        if (book.loadFailed) {
+            target.disabled = true;
+            const [retry] = await getWorldbookCatalog(getContext(), new Set([name]));
+            if (!target.isConnected || disposed) return;
+            target.disabled = false;
+            if (!retry || retry.loadFailed) return announce('读取失败，请检查酒馆里的世界书后重试');
+            book = retry;
+            state.worldbooks[index] = retry;
+        }
+        if (!book.entries.length) return announce('这本书没有可读取的正文条目');
+        const source = editingLoginScope() ? state.loginScope : editedSettings();
+        const saved = source.worldbookSelection.find(item => item.name === name);
+        const selected = new Set(saved?.entries);
+        const picked = book.entries.filter(entry => saved ? selected.has(entry.uid) : entry.enabled);
+        const keyword = state.worldbookFilter.trim().toLowerCase();
+        state.worldbookEditor = {
+            book, picked: new Set(picked.map(entry => entry.uid)),
+            filter: name.toLowerCase().includes(keyword) ? '' : state.worldbookFilter,
+            scroll: contentEl.querySelector('.tp-scroll').scrollTop,
         };
-        if (editingLoginScope()) return update(state.loginScope);
-        const settings = editedSettings();
-        update(settings);
-        saveSetting('worldbookSelection', settings.worldbookSelection);
+        state.scrollRequest = 'top';
+        render();
+    }
+
+    function closeWorldbookEditor(confirm) {
+        const { book, picked, scroll } = state.worldbookEditor;
+        if (confirm) {
+            const source = editingLoginScope() ? state.loginScope : editedSettings();
+            const selection = source.worldbookSelection.filter(item => item.name !== book.name);
+            if (picked.size > MAX_SELECTED_ENTRIES) return announce(`每本书最多选 ${MAX_SELECTED_ENTRIES} 条，请减少勾选`);
+            if (picked.size && selection.length >= MAX_SELECTED_BOOKS) return announce(`最多选择 ${MAX_SELECTED_BOOKS} 本世界书`);
+            if (picked.size) selection.push({ name: book.name, entries: [...picked] });
+            if (editingLoginScope()) state.loginScope.worldbookSelection = selection;
+            else saveSetting('worldbookSelection', selection);
+        }
+        state.worldbookEditor = null;
+        state.scrollRequest = scroll;
+        render();
+        if (confirm) announce(picked.size ? `已确认 ${picked.size} 条` : '已清空本书选择');
+    }
+
+    function worldbookRows() {
+        const { book, picked, filter } = state.worldbookEditor;
+        const keyword = filter.trim().toLowerCase();
+        const rows = keyword ? book.entries.filter(entry => matchesWorldbookEntry(entry, keyword)) : book.entries;
+        return rows.map(entry => `
+            <label class="tp-check-row ${entry.enabled ? '' : 'is-disabled'}">
+                <input type="checkbox" data-world-entry="${escapeHtml(entry.uid)}" ${picked.has(entry.uid) ? 'checked' : ''}>
+                <span><strong>${escapeHtml(entry.title)}</strong>
+                    <small>${entry.enabled ? '' : '已禁用 · '}${entry.constant ? '常驻 · ' : ''}${escapeHtml(entry.keys.slice(0, 4).join('、') || '无关键词')} · ${entry.content.length} 字</small>
+                </span>
+            </label>`).join('') || '<p class="tp-settings-copy">没有匹配的条目</p>';
+    }
+
+    function renderWorldbookEditor() {
+        const { book, picked, filter } = state.worldbookEditor;
+        const confirm = '<button type="button" class="tp-primary-button" data-action="worldbook-confirm">确认选择</button>';
+        return `<section class="tp-app tp-book-editor">
+            ${appHeader('选择条目', book.name, confirm, 'worldbook-cancel')}
+            <div class="tp-book-tools">
+                <label class="tp-field"><input type="search" data-ui-input="entryFilter" maxlength="80" value="${escapeHtml(filter)}"
+                    aria-label="筛选条目" placeholder="搜索标题、关键词或正文"></label>
+                <div class="tp-worldbook-actions">
+                    <button type="button" class="tp-mini-button" data-action="worldbook-enabled">只选启用条目</button>
+                    <button type="button" class="tp-mini-button" data-action="worldbook-all">全选（含禁用）</button>
+                    <button type="button" class="tp-mini-button danger" data-action="worldbook-clear">清空</button>
+                </div>
+                <div class="tp-book-count" aria-live="polite">全书已选 <b data-book-count>${picked.size}</b> / ${book.entries.length} 条</div>
+            </div>
+            <div class="tp-scroll tp-app-body tp-worldbook-entries">${worldbookRows()}</div>
+        </section>`;
     }
 
     function savePresetSnapshot() {
@@ -2290,6 +2362,26 @@ export function createTidePhone({ store, getContext, version }) {
         `;
     }
 
+    function worldbookList(selectedBooks) {
+        const keyword = state.worldbookFilter.trim().toLowerCase();
+        const books = state.worldbooks.map(book => {
+            const picked = selectedBooks.get(book.name);
+            if (keyword && !book.name.toLowerCase().includes(keyword)
+                && !book.entries.some(entry => matchesWorldbookEntry(entry, keyword))) return '';
+            const count = book.entries.length;
+            let summary = picked ? `已选 ${picked.size} / ${count} 条` : `${count} 个条目`;
+            if (!count) summary = book.loadFailed ? '读取失败，点此重试' : '没有可读取的正文条目';
+            return `<button type="button" class="tp-worldbook-book" data-action="worldbook-open"
+                    data-worldbook="${escapeHtml(book.name)}" ${state.worldbooksLoading ? 'disabled' : ''}>
+                <span><strong>${escapeHtml(book.name)}</strong>
+                    <small>${book.source === 'character' ? '角色内嵌书 · ' : ''}${summary}</small>
+                </span>
+                ${count ? `<span>${picked ? '修改' : '选条目'} ${icon('arrow')}</span>` : ''}
+            </button>`;
+        }).join('');
+        return books || `<p class="tp-settings-copy">${keyword ? '没有匹配筛选词的世界书或条目。' : '当前没有可读取的世界书。'}</p>`;
+    }
+
     function renderReadSettings(settings, login = false) {
         const app = state.settingsApp;
         const hidden = toggleRow('读取隐藏楼层', '包括酒馆中用 /hide 隐藏的原文', 'chatIncludeHidden', settings.chatIncludeHidden);
@@ -2307,17 +2399,16 @@ export function createTidePhone({ store, getContext, version }) {
             active: '跟随主聊天当前启用的世界书，按酒馆自己的常驻、关键词和预算规则读取。想排除某一本，请改用“自己挑”。',
             character: '只读当前角色绑定的那本角色书，不读全局世界书或用户人设书。',
             all: '读取目录中每本书的所有条目，不管关键词、启用状态或预算。世界书很大时会明显增加输入长度。',
-            manual: '只读下面勾选的条目，按应用保存。新勾选一本书时会先带上它当前启用的条目；禁用条目必须由你手动勾选。',
+            manual: '点书名挑选条目，点「确认选择」后生效。首次打开会预选已启用的条目。',
         };
         const selectedBooks = new Map(
             settings.worldbookSelection.map(item => [item.name, new Set(item.entries || [])]),
         );
-        const keyword = String(state.worldbookFilter || '').trim().toLowerCase();
         let selectedEntryCount = 0;
         let selectedCharCount = 0;
         for (const book of state.worldbooks) {
             const picked = selectedBooks.get(book.name);
-            if (!picked) continue;
+            if (!picked || book.loadFailed) continue;
             for (const entry of book.entries) {
                 if (picked.has(entry.uid)) {
                     selectedEntryCount += 1;
@@ -2325,54 +2416,8 @@ export function createTidePhone({ store, getContext, version }) {
                 }
             }
         }
-        const missing = settings.worldbookSelection.reduce((sum, book) => sum + book.entries.length, 0) - selectedEntryCount;
-        const books = state.worldbooks.map(book => {
-            const picked = selectedBooks.get(book.name);
-            const selected = !!picked;
-            const matchesBook = book.name.toLowerCase().includes(keyword);
-            const filteredEntries = matchesBook
-                ? book.entries
-                : book.entries.filter(entry => (
-                    entry.title.toLowerCase().includes(keyword)
-                    || entry.keys.some(key => key.toLowerCase().includes(keyword))
-                    || entry.content.toLowerCase().includes(keyword)
-                ));
-            if (!matchesBook && !filteredEntries.length) {
-                return '';
-            }
-            const entries = selected
-                ? `
-                    <div class="tp-worldbook-actions">
-                        <button type="button" class="tp-mini-button" data-action="worldbook-enabled" data-worldbook-name="${escapeHtml(book.name)}">只选启用条目</button>
-                        <button type="button" class="tp-mini-button" data-action="worldbook-all" data-worldbook-name="${escapeHtml(book.name)}">全选（含禁用）</button>
-                        <button type="button" class="tp-mini-button danger" data-action="worldbook-clear" data-worldbook-name="${escapeHtml(book.name)}">清空</button>
-                    </div>
-                    <div class="tp-worldbook-entries">
-                        ${filteredEntries.map(entry => `
-                            <label class="tp-check-row ${entry.enabled ? '' : 'is-disabled'}">
-                                <input type="checkbox" data-world-entry="${escapeHtml(entry.uid)}" data-worldbook-name="${escapeHtml(book.name)}" ${picked.has(entry.uid) ? 'checked' : ''}>
-                                <span>
-                                    <strong>${escapeHtml(entry.title)}</strong>
-                                    <small>${entry.enabled ? '' : '已禁用 · '}${entry.constant ? '常驻 · ' : ''}${escapeHtml(entry.keys.slice(0, 4).join('、') || '无关键词')} · ${entry.content.length} 字</small>
-                                </span>
-                            </label>
-                        `).join('') || `<p class="tp-settings-copy">${keyword ? '没有匹配筛选词的条目。' : '这本书没有可读取的正文条目。'}</p>`}
-                    </div>
-                `
-                : '';
-            return `
-                <div class="tp-worldbook-book">
-                    <label class="tp-check-row">
-                        <input type="checkbox" data-worldbook="${escapeHtml(book.name)}" ${selected ? 'checked' : ''}>
-                        <span>
-                            <strong>${escapeHtml(book.name)}</strong>
-                            <small>${book.source === 'character' ? '角色内嵌书 · ' : ''}${selected ? `已选 ${picked.size} / ` : ''}${book.entries.length} 个条目</small>
-                        </span>
-                    </label>
-                    ${entries}
-                </div>
-            `;
-        }).filter(Boolean).join('');
+        const missing = state.worldbooks.some(book => book.loadFailed) ? 0
+            : settings.worldbookSelection.reduce((sum, book) => sum + book.entries.length, 0) - selectedEntryCount;
         const worldbookPicker = settings.chatWorldbookMode === 'manual'
             ? `
                 ${!login && ['mcseas', 'shop', 'ylg'].includes(app) ? '' : toggleRow('混合模式', '手动勾选之外，再加当前已触发绿灯的条目', 'chatWorldbookMixed', settings.chatWorldbookMixed === true)}
@@ -2392,7 +2437,7 @@ export function createTidePhone({ store, getContext, version }) {
                             <span>筛选世界书或条目</span>
                             <input data-ui-input="worldbookFilter" type="search" maxlength="80" value="${escapeHtml(state.worldbookFilter)}" placeholder="按书名、标题、关键词搜索……" autocomplete="off">
                         </label>
-                        <div class="tp-worldbook-list">${books || `<p class="tp-settings-copy">${keyword ? '没有匹配筛选词的世界书或条目。' : '当前没有可读取的世界书。'}</p>`}</div>
+                        <div class="tp-worldbook-list">${worldbookList(selectedBooks)}</div>
                     `
                     : ''}
             `
@@ -2616,6 +2661,7 @@ export function createTidePhone({ store, getContext, version }) {
     }
 
     function renderSettings() {
+        if (state.worldbookEditor) return renderWorldbookEditor();
         const settings = editedSettings();
         const owner = APPS.find(item => item.id === state.settingsApp);
         const tabs = owner
@@ -2753,6 +2799,7 @@ export function createTidePhone({ store, getContext, version }) {
         const resuming = !app && !state.open && !!contentEl.firstElementChild;
         state.loreConfirm = '';
         if (app) {
+            state.worldbookEditor = null;
             state.settingsReturn = 'home';
             state.settingsApp = '';
             state.settingsTab = 'connection';
@@ -2817,6 +2864,7 @@ export function createTidePhone({ store, getContext, version }) {
 
     function openApp(app) {
         hideSmsNotice();
+        state.worldbookEditor = null;
         if (app !== 'chat' && app !== 'sms') loginFromShop = false;
         state.loreConfirm = '';
         state.settingsApp = '';
@@ -2898,6 +2946,7 @@ export function createTidePhone({ store, getContext, version }) {
             state.worldbooksLoading = false;
             state.worldbooksError = '';
             state.worldbooksToken += 1;
+            state.worldbookEditor = null;
             state.worldbookFilter = '';
             state.presetPicks = null;
             state.presetChanged = false;
@@ -3172,6 +3221,7 @@ export function createTidePhone({ store, getContext, version }) {
     }
 
     function openLoginScope() {
+        state.worldbookFilter = '';
         const settings = appConnection('chat');
         const n = settings.chatReadRecent;
         state.loginScope ??= {
@@ -3619,23 +3669,18 @@ export function createTidePhone({ store, getContext, version }) {
             state.archiveName = String(target.value || '').slice(0, 80);
             return;
         }
-        if (target?.dataset?.uiInput === 'worldbookFilter') {
-            const next = String(target.value || '').slice(0, 80);
-            const start = target.selectionStart;
-            const end = target.selectionEnd;
-            state.worldbookFilter = next;
-            if (editingLoginScope() || (state.app === 'settings' && state.settingsTab === 'read')) {
-                render();
-                const refreshed = shadow?.querySelector('[data-ui-input="worldbookFilter"]');
-                if (refreshed) {
-                    refreshed.focus({ preventScroll: true });
-                    try {
-                        if (Number.isInteger(start) && Number.isInteger(end)) {
-                            refreshed.setSelectionRange(start, end);
-                        }
-                    } catch { /* search input may ignore selection range */ }
-                }
-            }
+        if (target.dataset.uiInput === 'entryFilter') {
+            state.worldbookEditor.filter = target.value;
+            const rows = contentEl.querySelector('.tp-worldbook-entries');
+            rows.innerHTML = worldbookRows();
+            rows.scrollTop = 0;
+            return;
+        }
+        if (target.dataset.uiInput === 'worldbookFilter') {
+            state.worldbookFilter = target.value;
+            const source = editingLoginScope() ? state.loginScope : editedSettings();
+            const selected = new Map(source.worldbookSelection.map(item => [item.name, new Set(item.entries)]));
+            contentEl.querySelector('.tp-worldbook-list').innerHTML = worldbookList(selected);
         }
     }
 
@@ -3706,25 +3751,11 @@ export function createTidePhone({ store, getContext, version }) {
             }
             return;
         }
-        if (target?.matches?.('[data-worldbook]')) {
-            const bookName = target.dataset.worldbook || '';
-            const book = state.worldbooks.find(item => item.name === bookName);
-            const entries = target.checked
-                ? (book?.entries || []).filter(entry => entry.enabled).map(entry => entry.uid)
-                : [];
-            setWorldbookSelection(bookName, entries);
-            render();
-            return;
-        }
-        if (target?.matches?.('[data-world-entry]')) {
-            const bookName = target.dataset.worldbookName || '';
-            const uid = target.dataset.worldEntry || '';
-            const current = getWorldbookSelection(bookName);
-            const entries = new Set(current?.entries || []);
-            if (target.checked) entries.add(uid);
-            else entries.delete(uid);
-            setWorldbookSelection(bookName, [...entries]);
-            render();
+        if (target.matches('[data-world-entry]')) {
+            const { picked } = state.worldbookEditor;
+            if (target.checked) picked.add(target.dataset.worldEntry);
+            else picked.delete(target.dataset.worldEntry);
+            contentEl.querySelector('[data-book-count]').textContent = picked.size;
             return;
         }
         if (target?.matches?.('[data-preset-pick]')) {
@@ -4400,18 +4431,18 @@ export function createTidePhone({ store, getContext, version }) {
             else saveSetting('worldbookSelection', selection);
             return render();
         }
+        if (action === 'worldbook-open') return void openWorldbookEditor(target);
+        if (action === 'worldbook-cancel') return closeWorldbookEditor(false);
+        if (action === 'worldbook-confirm') return closeWorldbookEditor(true);
         if (action === 'worldbook-enabled' || action === 'worldbook-all' || action === 'worldbook-clear') {
-            const bookName = target.dataset.worldbookName || '';
-            const book = state.worldbooks.find(item => item.name === bookName);
-            const entries = action === 'worldbook-clear'
-                ? []
-                : (book?.entries || [])
-                    .filter(entry => action === 'worldbook-all' || entry.enabled)
-                    .map(entry => entry.uid);
-            setWorldbookSelection(bookName, entries);
-            render();
-            announce(action === 'worldbook-clear' ? `已清空“${bookName}”的勾选` : `已更新“${bookName}”的勾选`);
-            return;
+            const { book, picked } = state.worldbookEditor;
+            picked.clear();
+            if (action !== 'worldbook-clear') {
+                for (const entry of book.entries) {
+                    if (action === 'worldbook-all' || entry.enabled) picked.add(entry.uid);
+                }
+            }
+            return render();
         }
         if (action === 'freeze-preset') {
             savePresetSnapshot();
@@ -4627,6 +4658,7 @@ export function createTidePhone({ store, getContext, version }) {
             }
         }
         if (event.key === 'Escape' && state.open) {
+            if (state.worldbookEditor) return closeWorldbookEditor(false);
             if (state.app === 'settings' && state.settingsApp) {
                 shadow.activeElement?.blur();
                 return contentEl.querySelector('[data-action="settings-back"]').click();

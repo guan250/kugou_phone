@@ -321,19 +321,22 @@ function normalizeArchives(value) {
     return out;
 }
 
+export const MAX_SELECTED_BOOKS = 120;
+export const MAX_SELECTED_ENTRIES = 2000;
+
 function normalizeWorldbookSelection(value) {
     if (!Array.isArray(value)) return [];
     const out = [];
     const seenBooks = new Set();
     for (const item of value) {
-        if (out.length >= 120) break;
+        if (out.length >= MAX_SELECTED_BOOKS) break;
         if (!isObject(item)) continue;
         const name = text(item.name, 240);
         if (!name || seenBooks.has(name)) continue;
         seenBooks.add(name);
         out.push({
             name,
-            entries: stringList(item.entries, 2000, 100),
+            entries: stringList(item.entries, MAX_SELECTED_ENTRIES, 100),
         });
     }
     return out;

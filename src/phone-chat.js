@@ -331,10 +331,12 @@ export async function getWorldbookCatalog(context, requested = null) {
         const targets = requested ? names.filter(name => requested.has(name)) : names;
         const loaded = await Promise.all(targets.map(async name => {
             try {
-                return normalizeWorldbookBook(name, await context.loadWorldInfo(name), 'host');
+                const raw = await context.loadWorldInfo(name);
+                if (raw?.entries && typeof raw.entries === 'object') return normalizeWorldbookBook(name, raw);
             } catch {
-                return normalizeWorldbookBook(name, null, 'host');
+                // Keep failed reads distinct from books with no usable entries.
             }
+            return { name, source: 'host', entries: [], loadFailed: true };
         }));
         books.push(...loaded);
     }
@@ -565,6 +567,7 @@ export async function collectWorldbookBlocks({
         const selection = Array.isArray(data.worldbookSelection) ? data.worldbookSelection : [];
         const names = new Set(selection.map(item => item?.name));
         for (const book of await getWorldbookCatalog(context, names)) {
+            if (book.loadFailed) throw new Error(`《${book.name}》读取失败，请重新读取世界书后再试。`);
             const picked = selectedEntriesForBook(data.worldbookSelection, book.name);
             if (!picked.size) continue;
             for (const entry of book.entries) {
