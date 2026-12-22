@@ -911,8 +911,9 @@ button,
 .yl-thread h2 { margin: 10px 0 12px; font-size: 20px; line-height: 1.4; }
 .yl-thread p, .yl-floor p, .yl-mail p, .yl-profile p, .yl-pending p { margin: 10px 0 0; font-size: 15px; line-height: 1.75; white-space: pre-wrap; }
 .yl-thread small { display: block; margin-top: 12px; color: var(--tp-muted); }
-.yl-floor { display: flex; gap: 10px; margin: 0; border-bottom: 1px solid var(--tp-line); }
+.yl-floor { display: flex; align-items: flex-start; gap: 10px; margin: 0; border-bottom: 1px solid var(--tp-line); }
 .yl-floor > div { flex: 1; min-width: 0; }
+.yl-floor .yl-by { min-height: 29px; }
 .yl-floor p { margin-top: 4px; }
 .yl-by small { margin: 0 0 0 auto; flex: none; font-size: 12px; color: var(--tp-muted); }
 .tp-ylg .yl-quoted { display: block; width: 100%; margin-top: 9px; text-align: left; background: var(--tp-input); padding: 8px 10px; border-radius: 5px; border-left: 3px solid #b7c9e9; }

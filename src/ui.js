@@ -2329,14 +2329,15 @@ export function createTidePhone({ store, getContext, version }) {
         const books = state.worldbooks.map(book => {
             const picked = selectedBooks.get(book.name);
             const selected = !!picked;
-            const filteredEntries = keyword
-                ? book.entries.filter(entry => (
+            const matchesBook = book.name.toLowerCase().includes(keyword);
+            const filteredEntries = matchesBook
+                ? book.entries
+                : book.entries.filter(entry => (
                     entry.title.toLowerCase().includes(keyword)
                     || entry.keys.some(key => key.toLowerCase().includes(keyword))
                     || entry.content.toLowerCase().includes(keyword)
-                ))
-                : book.entries;
-            if (keyword && !book.name.toLowerCase().includes(keyword) && !filteredEntries.length) {
+                ));
+            if (!matchesBook && !filteredEntries.length) {
                 return '';
             }
             const entries = selected

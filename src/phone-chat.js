@@ -283,10 +283,11 @@ function normalizeWorldbookBook(name, raw, source = 'host') {
     };
 }
 
-function embeddedCharacterBook(context, characterCard) {
+function embeddedCharacterBook(context, characterCard, requested) {
     const raw = characterCard?.embeddedBook;
     if (!raw) return null;
     const name = cleanText(raw.name, 240) || `${characterCard.name || '角色'}的角色书`;
+    if (requested && !requested.has(name)) return null;
     try {
         if (typeof context?.convertCharacterBook === 'function') {
             return normalizeWorldbookBook(name, context.convertCharacterBook(raw), 'character');
@@ -297,22 +298,38 @@ function embeddedCharacterBook(context, characterCard) {
     return normalizeWorldbookBook(name, raw, 'character');
 }
 
-export async function getWorldbookCatalog(context) {
+async function worldbookNames(context) {
     let names = [];
     try {
-        const available = context?.getWorldInfoNames?.();
-        if (Array.isArray(available)) names = available.map(name => cleanText(name, 240)).filter(Boolean);
+        const available = await context?.getWorldInfoNames?.();
+        if (Array.isArray(available)) names = available;
     } catch {
-        names = [];
+        // Older clients expose the full list in world-info.js instead.
     }
+    const editor = globalThis.document?.getElementById?.('world_editor_select');
+    const options = Array.from(editor?.options || []).filter(option => option.value !== '');
+    if (globalThis.SillyTavern && (!names.length || names.length < options.length)) {
+        try {
+            const { world_names } = await import('/scripts/world-info.js');
+            if (Array.isArray(world_names) && world_names.length > names.length) names = world_names;
+        } catch {
+            // Some hosts only expose the editor's list of saved books.
+        }
+    }
+    if (names.length < options.length) names = options.map(option => option.textContent);
     if (!names.length) {
         const selected = context?.extensionSettings?.world_info?.globalSelect;
-        if (Array.isArray(selected)) names = selected.map(name => cleanText(name, 240)).filter(Boolean);
+        if (Array.isArray(selected)) names = selected;
     }
-    names = [...new Set(names)];
+    return [...new Set(names.map(name => cleanText(name, 240)).filter(Boolean))];
+}
+
+export async function getWorldbookCatalog(context, requested = null) {
+    const names = await worldbookNames(context);
     const books = [];
     if (typeof context?.loadWorldInfo === 'function') {
-        const loaded = await Promise.all(names.map(async name => {
+        const targets = requested ? names.filter(name => requested.has(name)) : names;
+        const loaded = await Promise.all(targets.map(async name => {
             try {
                 return normalizeWorldbookBook(name, await context.loadWorldInfo(name), 'host');
             } catch {
@@ -321,7 +338,7 @@ export async function getWorldbookCatalog(context) {
         }));
         books.push(...loaded);
     }
-    const characterBook = embeddedCharacterBook(context, getCharacterCard(context));
+    const characterBook = embeddedCharacterBook(context, getCharacterCard(context), requested);
     if (characterBook && !books.some(book => book.name === characterBook.name)) {
         books.push(characterBook);
     }
@@ -505,7 +522,6 @@ export async function collectWorldbookBlocks({
 }) {
     const mode = settings.chatWorldbookMode || 'none';
     if (mode === 'none') return [];
-    const catalog = await getWorldbookCatalog(context);
     const blocks = [];
     if (mode === 'active') {
         const active = await activeWorldbookResult(
@@ -530,7 +546,7 @@ export async function collectWorldbookBlocks({
         if (characterCard?.embeddedBook?.name) names.add(cleanText(characterCard.embeddedBook.name, 240));
         else if (characterCard?.embeddedBook) names.add(`${characterCard.name || '角色'}的角色书`);
         const story = storyForScanning(mainChat, settings.chatIncludeHidden === true);
-        for (const book of catalog.filter(item => names.has(item.name))) {
+        for (const book of await getWorldbookCatalog(context, names)) {
             for (const entry of scanMatchedEntries(book, story)) {
                 blocks.push(blockFromEntry(book.name, entry, 'character'));
             }
@@ -538,7 +554,7 @@ export async function collectWorldbookBlocks({
         return dedupeWorldbookBlocks(blocks);
     }
     if (mode === 'all') {
-        for (const book of catalog) {
+        for (const book of await getWorldbookCatalog(context)) {
             for (const entry of scanMatchedEntries(book, [], true)) {
                 blocks.push(blockFromEntry(book.name, entry, 'all'));
             }
@@ -546,7 +562,9 @@ export async function collectWorldbookBlocks({
         return dedupeWorldbookBlocks(blocks);
     }
     if (mode === 'manual') {
-        for (const book of catalog) {
+        const selection = Array.isArray(data.worldbookSelection) ? data.worldbookSelection : [];
+        const names = new Set(selection.map(item => item?.name));
+        for (const book of await getWorldbookCatalog(context, names)) {
             const picked = selectedEntriesForBook(data.worldbookSelection, book.name);
             if (!picked.size) continue;
             for (const entry of book.entries) {

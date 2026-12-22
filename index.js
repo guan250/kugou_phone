@@ -1,7 +1,7 @@
 import { createStore } from './src/store.js';
 import { createTidePhone } from './src/ui.js';
 
-const VERSION = '0.29.0';
+const VERSION = '0.29.1';
 const MENU_ID = 'tide-phone-menu-entry';
 
 let active = false;
