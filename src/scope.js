@@ -39,12 +39,13 @@ export async function collectScopeReferences(context, scope, signal, options = {
     const includeStory = options.includeStory !== false;
     signal?.throwIfAborted?.();
     const story = selectStory(context, scope, scope.story);
-    // Without the story block, an empty story selection still allows other references.
-    if (story.error && includeStory) throw new Error(story.error);
+    // A new assistant chat may have neither visible story messages nor a single character.
+    const optionalRecent = options.allowMissing && scope.story?.mode === 'recent';
+    if (story.error && includeStory && !optionalRecent) throw new Error(story.error);
     const parts = [];
     const card = scope.chatIncludeCharacterCard || scope.chatWorldbookMode === 'character' ? getCharacterCard(context) : null;
-    if (scope.chatIncludeCharacterCard) {
-        if (!card) throw new Error('当前聊天没有可读取的角色卡。');
+    if (scope.chatIncludeCharacterCard && !card && !options.allowMissing) throw new Error('当前聊天没有可读取的角色卡。');
+    if (scope.chatIncludeCharacterCard && card) {
         parts.push(['角色卡资料', card.name, card.description, card.personality, card.scenario].filter(Boolean).join('\n'));
     }
     const details = collectReadDetails(context, scope);

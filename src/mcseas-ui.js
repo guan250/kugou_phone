@@ -1,4 +1,4 @@
-import { prepareMcseas } from './mcseas.js';
+import { defaultMcseasScope, prepareMcseas } from './mcseas.js';
 import { makeId, normalizeMcseasScope } from './store.js';
 import { requestPhoneReply } from './phone-chat.js';
 import { createScopeFields, supplements } from './scope-ui.js';
@@ -33,7 +33,7 @@ export function createMcseasUI({ store, getContext, connection, connectionProble
         const sessions = store.getData().mcseasSessions;
         if (activeId === null) activeId = sessions[0]?.id || '';
         const session = sessions.find(session => session.id === activeId)
-            || { id: '', title: '', messages: [], scope: normalizeMcseasScope() };
+            || { id: '', title: '', messages: [], scope: defaultMcseasScope() };
         const scope = store.getAppSettings('mcseas').scope;
         return scope ? { ...session, scope } : session;
     }
@@ -46,7 +46,7 @@ export function createMcseasUI({ store, getContext, connection, connectionProble
         }
         store.updateData(data => {
             const previous = data.mcseasSessions.find(item => item.id === session.id);
-            const saved = { ...session, scope: previous?.scope || normalizeMcseasScope() };
+            const saved = { ...session, scope: previous?.scope || defaultMcseasScope() };
             data.mcseasSessions = [saved, ...data.mcseasSessions.filter(item => item.id !== session.id)];
         });
         activeId = session.id;
