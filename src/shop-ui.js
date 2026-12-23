@@ -2,7 +2,10 @@ import { activeAccount } from './accounts.js';
 import { makeId } from './store.js';
 import { createOrder, cancelOrder, payOrder, refundOrder, reviewOrder } from './shop.js';
 import { requestShopUpdate } from './shop-update.js';
-import { isCompleteShopDetail, requestShopProducts, requestShopDetail, requestShopReply } from './shop-ai.js';
+import {
+    isCompleteShopDetail, requestShopProducts, requestShopDetail, requestShopReply,
+    requestShopStore, requestShopInbox, shopInbox,
+} from './shop-ai.js';
 import { PHONE_RECORD_NOTE, syncPhoneBatch } from './phone-chat.js';
 import { PRODUCTS } from './shop-catalog.js';
 import { yuan } from './wallet.js';
@@ -30,19 +33,20 @@ function lineKey(item) {
 function initialView() {
     return {
         tab: 'home', category: '推荐', filter: 'all', scroll: 0,
-        product: null, sku: 0, quantity: 1, excluded: new Set(),
-        thread: '', draft: '', payment: '', payer: '', loan: null,
-        editor: null, loading: '', error: '',
+        storefront: null, product: null, sku: 0, quantity: 1, excluded: new Set(),
+        thread: '', notice: null, draft: '', payment: '', payer: '', loan: null,
+        editor: null, managingNotices: false, loading: '', error: '',
     };
 }
 
-export function createShopUI({ store, getContext, connection, connectionProblem, icon, escapeHtml: esc, redraw, announce, login, updating }) {
+export function createShopUI({ store, getContext, connection, connectionProblem, icon, escapeHtml: esc, stickers, redraw, announce, login, updating }) {
     let view = initialView();
     let controller = null;
     let syncing = false;
     const shop = () => store.getData().shop;
     const update = edit => store.updateData(data => edit(data.shop));
     const account = () => activeAccount(store.getData());
+    const autoReply = () => store.getAppSettings('shop').shopAutoReply;
     const thread = () => shop().threads.find(row => row.shop === view.thread);
     const detail = () => shop().details.find(item => item.id === view.product?.id);
     const noticeFor = product => shop().notices.find(row => row.product.id === product.id);
@@ -113,13 +117,20 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
         const key = store.getChatKey();
         const task = new AbortController();
         controller = task;
+        view.managingNotices = false;
         view.loading = label;
         view.error = '';
         redraw(view.thread ? 'chat-bottom' : null);
         try {
-            const result = await request({ context: getContext(), settings, signal: task.signal });
+            const data = shop();
+            const inbox = shopInbox({ ...data, home: data.home.length ? data.home : PRODUCTS });
+            const { result, notices } = await request({ context: getContext(), settings, signal: task.signal, inbox });
             if (controller !== task || key !== store.getChatKey()) return;
-            update(data => commit(data, result));
+            update(draft => {
+                commit?.(draft, result);
+                draft.notices = [...notices, ...draft.notices];
+            });
+            if (!notices.length) announce('商家消息未更新，可在「消息」里重新刷新');
         } catch (error) {
             if (controller === task && key === store.getChatKey()) view.error = error.message || '请求失败，请重试';
         } finally {
@@ -137,12 +148,7 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
         const refreshHome = reason === 'home';
         return generate('正在更新爽购',
             options => requestShopUpdate({ ...options, shop: snapshot, reason, events: data.pendingUpdates }),
-            (draft, { products, notices }) => {
-                const sources = [...products, ...snapshot.home, ...data.results, ...data.cart,
-                    ...data.threads.map(row => row.product), ...data.orders.flatMap(row => row.items)];
-                draft.notices = notices.map(({ productId, text }) => ({
-                    product: sources.find(product => product.id === productId), text,
-                }));
+            (draft, products) => {
                 draft.home = products;
                 draft.pendingUpdates = [];
                 if (refreshHome) {
@@ -166,7 +172,15 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
             });
     }
 
-    function openProduct(product, scroll, preferredSku = '') {
+    function rememberVisit(product) {
+        if (shop().recent[0]?.id === product.id) return;
+        update(data => {
+            data.recent.unshift(product);
+        });
+    }
+
+    function openProduct(product, scroll, preferredSku = '', refresh = false) {
+        rememberVisit(product);
         view.product = product;
         view.scroll = scroll;
         view.quantity = 1;
@@ -174,20 +188,33 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
         view.sku = Math.max(0, cached?.skus.findIndex(row => row.name === preferredSku) ?? 0);
         view.error = '';
         const complete = isCompleteShopDetail(cached, product);
-        if (complete && cached.copyStyle === 'catalog') return redraw('top');
+        if (!refresh && complete && cached.copyStyle === 'catalog') return redraw('top');
         const source = cached?.skus.length ? { ...product, skus: cached.skus } : product;
         return generate('正在加载商品详情', options => requestShopDetail({ ...options, product: source }),
             (data, info) => {
                 data.details = data.details.filter(row => row.id !== product.id);
-                data.details.push({ ...info, copyStyle: 'catalog', comments: complete ? cached.comments : info.comments });
+                data.details.push({ ...info, copyStyle: 'catalog', comments: complete && !refresh ? cached.comments : info.comments });
                 view.sku = Math.max(0, info.skus.findIndex(row => row.name === preferredSku));
             });
     }
 
-    function contact(product, scroll) {
+    function openStore(product, scroll) {
+        if (view.storefront) return back();
+        rememberVisit(product);
+        const { sku, quantity } = view;
+        const previous = { product: view.product, sku, quantity, scroll: view.scroll };
+        return generate('正在布置店铺', options => requestShopStore({ ...options, product }),
+            (data, page) => {
+                view.storefront = { ...page, previous, scroll };
+                view.product = null;
+            });
+    }
+
+    function contact(product, scroll, notice = null) {
         const name = product.shop;
         view.returnScroll = scroll;
         view.thread = name;
+        view.notice = notice;
         view.draft = '';
         update(data => {
             const row = data.threads.find(item => item.shop === name);
@@ -197,11 +224,14 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
         redraw('chat-bottom');
     }
 
+    function conversationNotice(product) {
+        return view.notice?.product.id === product.id ? view.notice : noticeFor(product);
+    }
+
     async function send(text) {
         if (controller) return;
         const current = view;
         const name = view.thread;
-        if (text && thread().messages.at(-1)?.role === 'user') return;
         if (text) {
             update(data => {
                 const row = data.threads.find(item => item.shop === name);
@@ -209,18 +239,20 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
                 data.threads = [row, ...data.threads.filter(item => item !== row)];
             });
             view.draft = '';
+            if (!autoReply()) return redraw('chat-bottom');
         }
         const { product, messages } = thread();
-        const notice = noticeFor(product);
+        const notice = conversationNotice(product);
         const subject = notice ? { ...product, description: ['店铺动态：' + notice.text, product.description].join('\n') } : product;
-        const question = messages.at(-1);
-        if (question?.role !== 'user') return;
+        const pending = messages.slice(messages.findLastIndex(row => row.role === 'assistant') + 1);
+        if (!pending.length) return;
+        const questions = pending.map(row => row.text).join('\n');
         const buyer = getContext().name1 || '我';
         await generate('客服正在输入', options => requestShopReply({ ...options, shop: name, product: subject, messages }),
             (data, answer) => {
                 const row = data.threads.find(item => item.shop === name);
                 row.messages.push({ role: 'assistant', text: answer, createdAt: Date.now() });
-                const text = `【爽购 · 客服对话 · ${name} · ${product.title}】\n${buyer}：${question.text}\n客服：${answer}`;
+                const text = `【爽购 · 客服对话 · ${name} · ${product.title}】\n${buyer}：${questions}\n客服：${answer}`;
                 data.outbox.push({ id: makeId(), text });
             }, 'chat-bottom');
         if (current === view && view.thread === name && thread()?.messages.at(-1)?.role === 'assistant') await sync();
@@ -264,6 +296,32 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
         root.querySelector('[data-action="sg-cancel"]')?.focus();
     }
 
+    function productGrid(products) {
+        return `<div class="sg-grid">${products.map(product => `
+                <article>
+                    <button class="sg-product" data-action="sg-detail" data-id="${esc(product.id)}">
+                        ${poster(product)}
+                        <span class="sg-title">${esc(product.title)}</span>
+                        ${money(product.priceCents)}
+                    </button>
+                    <button class="sg-quick" data-action="sg-add" data-id="${esc(product.id)}" aria-label="选择${esc(product.name)}规格加入购物车">${icon('cart')}</button>
+                </article>`).join('')}</div>`;
+    }
+
+    function storePage() {
+        const { products, intro } = view.storefront;
+        const product = products[0];
+        return `${heading('店铺首页', 'sg-back')}
+            <div class="tp-scroll sg-body">
+                <section class="sg-block sg-desc sg-store">
+                    <div class="sg-between"><strong>${icon('shopHome')}${esc(product.shop)}</strong>
+                        <button data-action="sg-store-contact" class="sg-outline">联系客服</button></div>
+                    <p>${esc(intro)}</p>
+                </section>
+                ${productGrid(products)}
+            </div>`;
+    }
+
     function home() {
         const { query } = shop();
         const products = homeProducts();
@@ -282,15 +340,7 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
                 <button data-action="sg-category" data-id="${label}" aria-pressed="${view.category === label}">${label}</button>`).join('')}
             </nav>`}
         <div class="tp-scroll sg-body">
-            <div class="sg-grid">${products.map(product => `
-                <article>
-                    <button class="sg-product" data-action="sg-detail" data-id="${esc(product.id)}">
-                        ${poster(product)}
-                        <span class="sg-title">${esc(product.title)}</span>
-                        ${money(product.priceCents)}
-                    </button>
-                    <button class="sg-quick" data-action="sg-add" data-id="${esc(product.id)}" aria-label="选择${esc(product.name)}规格加入购物车">${icon('cart')}</button>
-                </article>`).join('')}</div>
+            ${productGrid(products)}
         </div>${nav()}`;
     }
 
@@ -335,7 +385,7 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
                 <div class="sg-skus">${info.skus.map((sku, i) => `<button data-action="sg-sku" data-id="${i}" aria-pressed="${view.sku === i}">${esc(sku.name)} · ¥${yuan(sku.priceCents)}</button>`).join('')}</div>
                 <div class="sg-between">购买数量 ${stepper('detail', view.quantity)}</div>
             </section>
-            <section class="sg-block sg-desc sg-between"><strong>${icon('shopHome')}${esc(product.shop)}</strong>
+            <section class="sg-block sg-desc sg-between"><button class="sg-store-link" data-action="sg-store"><strong>${icon('shopHome')}${esc(product.shop)} <span>进店</span>${icon('arrow')}</strong></button>
                 <button data-action="sg-consult" class="sg-outline">联系客服</button></section>
             <section class="sg-block sg-desc sg-intro"><strong>商品详情</strong>
                 ${descriptionHtml(info.description)}
@@ -449,44 +499,76 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
     }
 
 
-    function stores() {
-        const shops = new Map(shop().threads.map(row => [row.shop, row]));
-        for (const product of homeProducts()) {
-            if (!shops.has(product.shop)) shops.set(product.shop, { shop: product.shop, product, messages: [] });
-        }
-        return [...shops.values()];
+    function manageNotices() {
+        return `${heading('管理商家消息', 'sg-notice-cancel')}
+            <form class="sg-notice-form" data-form="sg-delete-notices">
+                <div class="tp-scroll sg-body">
+                    ${shop().notices.map(({ product, text }, index) => `<label>
+                        <input type="checkbox" name="notice" value="${index}">
+                        <span><strong>${esc(product.shop)}</strong>${stickers.render(text)}</span>
+                    </label>`).join('')}
+                </div>
+                <div class="sg-bar">
+                    <button type="button" data-action="sg-notice-all">全选</button>
+                    <button type="button" data-action="sg-notice-cancel">取消</button>
+                    <button class="sg-primary" type="submit" disabled>删除所选</button>
+                </div>
+            </form>`;
     }
 
-    function storeNews() {
-        const { notices } = shop();
-        if (!notices.length) return '';
-        return `<section class="sg-news"><h3>${icon('shopHome')}店铺动态</h3>
-            ${notices.map(({ product, text }, index) => `<button data-action="sg-notice" data-id="${index}">
-                ${poster(product)}<span><strong>${esc(product.shop)}</strong>${esc(text)}</span>${icon('arrow')}
-            </button>`).join('')}
-        </section><h3>客服会话</h3>`;
+    function selectionCount(form) {
+        const count = form.querySelectorAll('input:checked').length;
+        const button = form.querySelector('[type="submit"]');
+        button.disabled = !count;
+        button.textContent = count ? `删除所选（${count}）` : '删除所选';
+        form.querySelector('[data-action="sg-notice-all"]').textContent = count === shop().notices.length ? '取消全选' : '全选';
     }
 
     function messagesPage() {
+        if (view.managingNotices) return manageNotices();
+        const { notices, threads } = shop();
+        const conversations = threads.map(({ shop, product, messages }, index) => messages.length ? `
+            <button data-action="sg-thread" data-id="${index}">
+                ${poster(product)}<span><strong>${esc(shop)}</strong><small>${messages.at(-1).role === 'user' ? '待回复 · ' : ''}${stickers.render(messages.at(-1).text)}</small></span>${icon('arrow')}
+            </button>` : '').join('');
         return `${heading('消息')}<div class="tp-scroll sg-body sg-inbox">
-            ${storeNews()}
-            ${stores().map(({ shop, product, messages }, index) => `<button data-action="sg-thread" data-id="${index}">
-                ${poster(product)}<span><strong>${esc(shop)}</strong><small>${esc(messages.at(-1)?.text || '咨询 · ' + product.name)}</small></span>${icon('arrow')}</button>`).join('')}
+            ${conversations ? `<details class="sg-conversations"><summary>客服会话</summary>${conversations}</details>` : ''}
+            <section class="sg-news">
+                <div class="sg-between"><h3>${icon('shopHome')}商家消息</h3>
+                    ${notices.length ? '<button data-action="sg-notice-manage">管理</button>' : ''}
+                    <button class="sg-outline" data-action="sg-inbox-refresh">刷新消息</button></div>
+                ${notices.map(({ product, text }, index) => `<article>
+                    <div class="sg-between">
+                        <button data-action="sg-notice-store" data-id="${index}"><strong>${esc(product.shop)}</strong>进店 ${icon('arrow')}</button>
+                        <button data-action="sg-notice" data-id="${index}">咨询</button>
+                    </div>
+                    <p>${stickers.render(text)}</p>
+                    <button data-action="sg-notice-product" data-id="${index}">
+                        ${poster(product)}<span>${esc(product.title)}${money(product.priceCents)}</span>${icon('arrow')}
+                    </button>
+                </article>`).join('') || '<p>逛逛商品，或点「刷新消息」看看店铺推荐。</p>'}
+            </section>
         </div>${nav()}`;
     }
 
     function conversation() {
         const { product, messages } = thread();
+        const automatic = autoReply();
+        const busy = controller || syncing;
         const pending = messages.at(-1)?.role === 'user';
-        const notice = noticeFor(product);
+        const notice = conversationNotice(product);
         return `${heading(view.thread, 'sg-back')}
             <div class="sg-topic">${poster(product)}<div>${esc(product.title)}${money(product.priceCents)}</div></div>
             <div class="tp-scroll sg-body sg-chat">
-                ${notice ? `<aside class="sg-tip">${esc(notice.text)}</aside>` : ''}
-                ${messages.map(row => `<div class="sg-${row.role}">${row.role === 'assistant' ? icon('shopHome') : ''}<p>${esc(row.text)}</p></div>`).join('')}</div>
+                ${notice ? `<aside class="sg-tip">${stickers.render(notice.text)}</aside>` : ''}
+                ${messages.map(row => `<div class="sg-${row.role}">${row.role === 'assistant' ? icon('shopHome') : ''}<p>${stickers.render(row.text)}</p></div>`).join('')}</div>
+            <div class="sg-reply-tools">
+                <button data-action="sg-auto" role="switch" aria-checked="${automatic}" ${busy ? 'disabled' : ''}>自动回复 <i></i></button>
+                <button data-action="sg-resend" ${busy || !pending ? 'disabled' : ''}>${icon('spark')}生成回复</button>
+            </div>
             <form class="sg-bar sg-compose" data-form="sg-chat">
-                ${pending ? `<button type="button" class="sg-primary" data-action="sg-resend" ${controller ? 'disabled' : ''}>${controller ? '等待回复' : '重试客服回复'}</button>`
-                    : `<input name="message" placeholder="咨询店铺客服" maxlength="2000" required value="${esc(view.draft)}"><button class="sg-primary" type="submit">发送</button>`}
+                <input name="message" placeholder="${automatic ? '咨询店铺客服' : '可以连发多条，再生成回复'}" maxlength="2000" required value="${esc(view.draft)}">
+                ${stickers.button()}<button class="sg-primary" type="submit" ${busy ? 'disabled' : ''}>发送</button>
             </form>`;
     }
 
@@ -496,6 +578,7 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
         else if (view.payment) page = checkoutPage();
         else if (view.thread) page = conversation();
         else if (view.product) page = productPage();
+        else if (view.storefront) page = storePage();
         else if (view.tab === 'cart') page = cartPage();
         else if (view.tab === 'orders') page = ordersPage();
         else if (view.tab === 'messages') page = messagesPage();
@@ -531,6 +614,7 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
     function showOrders(filter) {
         view.tab = 'orders';
         view.filter = filter;
+        view.storefront = null;
         view.product = null;
         view.payment = '';
         view.loan = null;
@@ -565,6 +649,7 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
     }
 
     function input(target) {
+        if (target.name === 'notice') return selectionCount(target.form);
         if (target.name === 'query') view.search = target.value;
         if (target.name === 'message') view.draft = target.value;
         if (target.name === 'body') view.editor.text = target.value;
@@ -576,6 +661,14 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
         const fields = new FormData(form);
         const value = name => String(fields.get(name) || '').trim();
         switch (form.dataset.form) {
+            case 'sg-delete-notices': {
+                const indices = new Set(fields.getAll('notice').map(Number));
+                if (!view.managingNotices || !indices.size) return;
+                update(data => { data.notices = data.notices.filter((_, index) => !indices.has(index)); });
+                view.managingNotices = false;
+                redraw('top');
+                return announce(`已删除 ${indices.size} 条商家消息`);
+            }
             case 'sg-search': return value('query') ? loadProducts(value('query')) : clearSearch();
             case 'sg-chat': return value('message') ? send(value('message')) : announce('请输入咨询内容');
             case 'sg-editor': {
@@ -606,8 +699,15 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
     function back() {
         if (view.payment) return showOrders('pending');
         if (view.editor) view.editor = null;
-        else if (view.thread) view.thread = '';
-        else {
+        else if (view.thread) {
+            view.thread = '';
+            view.notice = null;
+        } else if (view.storefront && !view.product) {
+            const { previous, scroll } = view.storefront;
+            view.storefront = null;
+            Object.assign(view, previous);
+            return redraw(scroll);
+        } else {
             view.product = null;
             return redraw(view.scroll);
         }
@@ -627,12 +727,31 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
             case 'sg-sync': return sync(true);
             case 'sg-refresh': return refreshShop('home');
             case 'sg-retry-update': return refreshShop('sync');
-            case 'sg-notice': return contact(shop().notices[id].product, scroll);
+            case 'sg-auto':
+                store.updateAppSettings('shop', { shopAutoReply: !autoReply() });
+                return redraw('chat-bottom');
+            case 'sg-notice-manage':
+            case 'sg-notice-cancel':
+                view.managingNotices = action === 'sg-notice-manage';
+                return redraw('top');
+            case 'sg-notice-all': {
+                const boxes = target.form.querySelectorAll('input');
+                const checked = !!target.form.querySelector('input:not(:checked)');
+                for (const box of boxes) box.checked = checked;
+                return selectionCount(target.form);
+            }
+            case 'sg-inbox-refresh': return generate('正在刷新商家消息', requestShopInbox);
+            case 'sg-store': return openStore(view.product, scroll);
+            case 'sg-store-contact': return contact(view.storefront.products[0], scroll);
+            case 'sg-notice-store': return openStore(shop().notices[id].product, scroll);
+            case 'sg-notice-product': return openProduct(shop().notices[id].product, scroll, '', true);
+            case 'sg-notice': return contact(shop().notices[id].product, scroll, shop().notices[id]);
             case 'sg-clear': return clearSearch();
             case 'sg-login': return login();
             case 'sg-tab':
                 if (id === 'home' && view.tab === 'home') return clearSearch();
                 view.tab = id;
+                view.storefront = null;
                 view.product = null;
                 return redraw('top');
             case 'sg-category':
@@ -646,13 +765,13 @@ export function createShopUI({ store, getContext, connection, connectionProblem,
             case 'sg-add':
             case 'sg-detail':
                 if (view.product) return addItem();
-                return openProduct(homeProducts().find(item => item.id === id), scroll);
+                return openProduct((view.storefront?.products || homeProducts()).find(item => item.id === id), scroll);
             case 'sg-item': {
                 const line = order ? orderById(order).items[id] : shop().cart[id];
                 const base = [...shop().home, ...shop().results, ...PRODUCTS].find(item => item.id === line.id);
                 return openProduct(base || line, scroll, line.sku);
             }
-            case 'sg-thread': return contact(stores()[id].product, scroll);
+            case 'sg-thread': return contact(shop().threads[id].product, scroll);
             case 'sg-resend': return send('');
             case 'sg-consult': {
                 const line = order ? orderById(order).items[id] : chosenLine();

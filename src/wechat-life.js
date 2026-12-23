@@ -532,14 +532,71 @@ AI 群成员领取已有红包时写入 packetClaims，每个群本次最多 ${M
     globalTask: { label: '预设后提醒 · 全局更新', text: updateTaskReminder('global') },
 };
 
+function unwrapUpdate(reply) {
+    let text = String(reply ?? '').trim();
+    // Only consume known wrappers at the boundary. Examples and plans can contain their own JSON.
+    while (/^<(think|thinking|wave_plan)>/i.test(text)) {
+        const plan = /^<(think|thinking|wave_plan)>[\s\S]*?<\/\1>/i.exec(text);
+        if (!plan) return '';
+        text = text.slice(plan[0].length).trim();
+    }
+    if (/^<content>/i.test(text)) {
+        if (!/<\/content>$/i.test(text)) throw new Error('微信更新结果不完整，请重新生成');
+        text = text.slice('<content>'.length, -'</content>'.length).trim();
+    }
+    const fence = /^(?:下面是本次更新[：:]\s*)?```(?:json)?\s*/i.exec(text);
+    if (fence) {
+        if (!text.endsWith('```')) throw new Error('微信更新结果不完整，请重新生成');
+        text = text.slice(fence[0].length, -3).trim();
+    }
+    return text;
+}
+
+function cleanUpdateJson(text) {
+    let quoted = false;
+    let depth = 0;
+    let previous = '';
+    let output = '';
+    for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        if (quoted && char === '\\') {
+            output += text.slice(i, i + 2);
+            i++;
+            continue;
+        }
+        if (char === '"') quoted = !quoted;
+        if (quoted) {
+            output += char === '\n' ? '\\n' : char === '\r' ? '\\r' : char;
+            continue;
+        }
+        if (char === '{' || char === '[') depth++;
+        if (char === '}' || char === ']') depth--;
+        // Drop a single trailing comma after a value, never an empty or missing element.
+        if (char === ',' && !'[{:,'.includes(previous)) {
+            let next = i + 1;
+            while (next < text.length && /\s/.test(text[next])) next++;
+            if (text[next] === '}' || text[next] === ']') continue;
+        }
+        if (!/\s/.test(char)) previous = char;
+        output += char;
+    }
+    if (quoted || depth > 0) throw new Error('微信更新结果不完整，请重新生成');
+    return output;
+}
+
 function parseUpdateReply(reply) {
-    const json = String(reply ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    const json = unwrapUpdate(reply);
+    if (json.startsWith('[')) throw new Error('微信更新需要单个 JSON 对象，请重新生成');
+    if (!json.startsWith('{')) throw new Error('模型未返回微信更新结果，请重新生成');
     try {
-        const parsed = JSON.parse(json);
-        if (!isRecord(parsed)) throw new Error();
-        return parsed;
+        return JSON.parse(json);
     } catch {
-        throw new Error('模型返回的微信更新格式有误，请重新生成');
+        const cleaned = cleanUpdateJson(json);
+        try {
+            return JSON.parse(cleaned);
+        } catch {
+            throw new Error('模型返回的微信更新格式有误，请重新生成');
+        }
     }
 }
 

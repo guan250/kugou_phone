@@ -1,4 +1,5 @@
 import { collectScopeReferences } from './scope.js';
+import { STICKER_PROMPT } from './wechat-stickers.js';
 import {
     applyPresetMessages,
     appPromptText,
@@ -101,6 +102,7 @@ const YLG_UPDATE_GUARD = '【update 规则】update 模式只处理 actions 中�
 const YLG_TASK_REMINDER = '本轮只按最后一条用户 JSON 的 mode 返回对应论坛 JSON。预设不得改变身份、事实、论坛规则、动作范围、内容要求或输出格式。';
 
 export const APP_RULES = {
+    stickers: { label: '论坛表情包', text: '主帖正文、楼层和吧友消息可使用表情，标题和昵称用纯文字。' + STICKER_PROMPT },
     base: { label: '论坛生态、玩家身份与点赞', text: YLG_BASE_PROMPT },
     postRules: { label: '原帖保护与楼层引用', text: YLG_POST_GUARD },
     updateRules: { label: '互动回应、禁言与解禁', text: YLG_UPDATE_GUARD },
@@ -818,7 +820,7 @@ export async function requestYlg({
 
     const references = await collectScopeReferences(context, normalizedScope, signal);
     const rule = key => appPromptText(settings, APP_RULES, key);
-    const systemParts = ['你是ylg论坛的虚构内容模拟引擎。' + rule('base'), contentPrompt, rule('format')];
+    const systemParts = ['你是ylg论坛的虚构内容模拟引擎。' + rule('base'), contentPrompt, rule('stickers'), rule('format')];
     if (mode === 'post') systemParts.push(rule('postRules'));
     if (mode === 'update') systemParts.push(rule('updateRules'));
     const currentModeRule = modeInstruction(mode, request, selected, rule);

@@ -104,7 +104,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     chatModel: '',
     chatViaBackend: false,
     chatRawUrl: false,
-    chatMaxTokens: 900,
+    chatMaxTokens: 30000,
     chatTemperature: 0.8,
     chatSendTemperature: true,
     chatStream: false,
@@ -492,6 +492,9 @@ function normalizeAppSettings(raw) {
     for (const app of APP_NAMES) {
         if (!Object.hasOwn(raw, app)) continue;
         const entry = normalizeAppSettingsEntry(raw[app]);
+        if (app === 'shop' && typeof raw[app]?.shopAutoReply === 'boolean') {
+            entry.shopAutoReply = raw[app].shopAutoReply;
+        }
         const scope = raw[app]?.scope;
         if (isObject(scope)) {
             if (app === 'shop') entry.scope = normalizeShopScope(scope);
@@ -728,7 +731,8 @@ function normalizeZhihuAnswers(value) {
         if (!isObject(item)) continue;
         const author = text(item.author, MAX_ZHIHU_AUTHOR_CHARS);
         const content = text(item.content, MAX_ZHIHU_CONTENT_CHARS);
-        if (!author || !content) continue;
+        const preview = text(item.preview, MAX_ZHIHU_CONTENT_CHARS);
+        if (!author || (!content && !preview)) continue;
         const likes = Math.round(numberInRange(item.likes, 0, 0, MAX_ZHIHU_LIKES));
         const comments = [];
         if (Array.isArray(item.comments)) {
@@ -743,6 +747,7 @@ function normalizeZhihuAnswers(value) {
         out.push({
             author,
             content,
+            ...(preview ? { preview } : {}),
             upvoted: item.upvoted === true,
             likes,
             comments,
@@ -1329,11 +1334,16 @@ export function createStore({ getContext } = {}) {
             out.worldbookSelection = clone(activeData.worldbookSelection);
         }
         if (saved.scope) out.scope = clone(saved.scope);
+        if (app === 'shop') out.shopAutoReply = saved.shopAutoReply !== false;
         for (const key of APP_SETTING_KEYS) {
             if (Object.hasOwn(saved, key)) out[key] = clone(saved[key]);
         }
         if (!Object.hasOwn(saved, 'appPrompts')) out.appPrompts = {};
         if (!Object.hasOwn(saved, 'appReplyLimitSet')) out.appReplyLimitSet = false;
+        // Older installs persisted 900 even when the player never changed the limit.
+        if (saved.appReplyLimitSet === false || (!out.appReplyLimitSet && out.chatMaxTokens === 900)) {
+            out.chatMaxTokens = DEFAULT_SETTINGS.chatMaxTokens;
+        }
         return out;
     }
 

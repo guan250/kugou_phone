@@ -11,6 +11,7 @@ const faces = new Map([
     ['加油', ['•̀ ᴗ •́', '🔥']], ['摸鱼', ['~ ω ~', '🐟']], ['晚安', ['ᴗ ᴗ', '💤']], ['抱抱', ['ˊ ᵕ ˋ', '🫶']],
 ]);
 export const STICKER_NAMES = [...beans.keys(), ...faces.keys()];
+export const STICKER_PROMPT = `可以按语气在文字中使用 [表情包：名称]，例如 [表情包：滑稽]。只用以下名称：${STICKER_NAMES.join('、')}。少量使用，避免每句重复。`;
 const tabs = [['beans', '经典黄豆'], ['cats', '猫猫'], ['custom', '自定义']];
 const imageType = /^image\/(png|jpeg|gif|webp)$/;
 

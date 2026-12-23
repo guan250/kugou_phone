@@ -11,15 +11,16 @@ import { toCents, yuan, repay } from './wallet.js';
 import {
     commitUpdate, finishLogin, makeDebtPost, queueEvent, receive, sendLocal, syncWechatBatch,
 } from './wechat-batch.js';
-import { formatStory, prepareLore, selectStory } from './lore.js';
+import { formatStory, loreBody, prepareLore, selectStory } from './lore.js';
 import { collectLoreWorldbooks } from './scope.js';
+import { presetRows, presetSourceBlocks } from './scope-ui.js';
 import { createMcseasUI } from './mcseas-ui.js';
 import { createYlgUI } from './ylg-ui.js';
 import { createShopUI } from './shop-ui.js';
 import { createNewsUI } from './news-ui.js';
-import { requestZhihuAnswers, zhihuTarget } from './zhihu.js';
+import { requestZhihuAnswers, requestZhihuDetail, zhihuExcerpt, zhihuTarget } from './zhihu.js';
 import {
-    MAX_LAUNCHER_SIZE, MAX_LORE_CONTENT_CHARS, MAX_ZHIHU_COMMENT_CHARS,
+    DEFAULT_SETTINGS, MAX_LAUNCHER_SIZE, MAX_LORE_CONTENT_CHARS, MAX_ZHIHU_COMMENT_CHARS,
     MIN_LAUNCHER_SIZE,
     MAX_SELECTED_BOOKS,
     MAX_SELECTED_ENTRIES,
@@ -230,6 +231,10 @@ export function createTidePhone({ store, getContext, version }) {
         dragging: false,
         zhihuId: '',
         zhihuEditing: false,
+        zhihuIndex: -1,
+        zhihuListScroll: 0,
+        zhihuCommentsOpen: false,
+        zhihuDetailError: '',
         zhihuDraft: '',
         zhihuCommentDrafts: [],
         zhihuError: '',
@@ -279,9 +284,11 @@ export function createTidePhone({ store, getContext, version }) {
         worldbooksError: '',
         worldbooksToken: 0,
         worldbookFilter: '',
+        pickedBooksOnly: false,
         worldbookEditor: null,
         presetPicks: null,
         presetChanged: false,
+        pendingPresetName: null,
     };
 
     let host = null;
@@ -311,11 +318,12 @@ export function createTidePhone({ store, getContext, version }) {
     let loreController = null;
     let lorePreviewRead = null;
     let zhihuController = null;
+    let zhihuDetailController = null;
     let smsTimer = 0;
 
     let loginFromShop = false;
     const shop = createShopUI({
-        store, getContext, icon, escapeHtml,
+        store, getContext, icon, escapeHtml, stickers,
         connection: () => appConnection('shop'), connectionProblem: phoneGenerationProblem,
         announce(message) {
             if (state.open && state.app === 'shop' && !disposed) announce(message);
@@ -334,7 +342,7 @@ export function createTidePhone({ store, getContext, version }) {
     });
 
     const ylg = createYlgUI({
-        store, getContext, icon, escapeHtml, avatars, connection: () => appConnection('ylg'), connectionProblem: phoneGenerationProblem,
+        store, getContext, icon, escapeHtml, avatars, stickers, connection: () => appConnection('ylg'), connectionProblem: phoneGenerationProblem,
         announce(message) {
             if (state.open && state.app === 'ylg' && !disposed) announce(message);
         },
@@ -1586,28 +1594,67 @@ export function createTidePhone({ store, getContext, version }) {
         return settings;
     }
 
+    function zhihuByline(answer) {
+        return `<strong class="tp-zhihu-author"><span aria-hidden="true">${escapeHtml([...answer.author][0])}</span>${escapeHtml(answer.author)}</strong>`;
+    }
+
+    function renderZhihuPreview(answer, index) {
+        return `<button type="button" class="tp-zhihu-preview" data-action="zhihu-open" data-id="${index}">
+            ${zhihuByline(answer)}
+            <span class="tp-zhihu-excerpt">${escapeHtml(zhihuExcerpt(answer))}</span>
+            <span class="tp-zhihu-stats">
+                <span>${icon('upvote')}${answer.likes + Number(answer.upvoted)} 赞同</span>
+                ${answer.content ? `<span>${icon('comment')}${answer.comments.length} 评论</span>` : ''}
+                <span class="tp-zhihu-read">${answer.content ? '查看全文' : '加载全文'}${icon('arrow')}</span>
+            </span>
+        </button>`;
+    }
+
     function renderZhihuAnswer(answer, index) {
+        if (!answer.content) {
+            const problem = phoneGenerationProblem(false, appConnection('zhihu'));
+            const status = zhihuDetailController
+                ? '<small role="status">正在生成完整回答和评论…</small>'
+                : `<p role="alert">${escapeHtml(problem || state.zhihuDetailError)}</p>
+                    <button type="button" class="tp-zhihu-primary" data-action="${problem ? 'zhihu-connect' : 'zhihu-load'}">${problem ? '设置连接' : '加载完整回答'}</button>`;
+            return `<article>${zhihuByline(answer)}<p>${escapeHtml(answer.preview)}</p>${status}</article>`;
+        }
         const paragraphs = answer.content.split(/\n+/).map(line => `<p>${escapeHtml(line)}</p>`).join('');
         const comments = answer.comments.map(comment => `
             <li><strong>${escapeHtml(comment.author)}</strong>${escapeHtml(comment.content)}</li>`).join('');
         const voteCount = answer.likes + Number(answer.upvoted);
         return `<article>
-            <strong class="tp-zhihu-author"><span aria-hidden="true">${escapeHtml([...answer.author][0])}</span>${escapeHtml(answer.author)}</strong>
+            ${zhihuByline(answer)}
             ${paragraphs}
             <div class="tp-zhihu-stats">
                 <button class="tp-zhihu-vote" type="button" data-action="zhihu-vote" data-id="${index}" aria-pressed="${answer.upvoted}">
                     ${icon('upvote')}${answer.upvoted ? '已赞同' : '赞同'} ${voteCount}
                 </button>
-                <span>${icon('comment')}${answer.comments.length} 条评论</span>
+                <button type="button" data-action="zhihu-comments" aria-expanded="${state.zhihuCommentsOpen}" aria-controls="tp-zhihu-thread">
+                    ${icon('comment')}${state.zhihuCommentsOpen ? '收起评论' : `展开 ${answer.comments.length} 条评论`}
+                </button>
             </div>
-            <section class="tp-zhihu-comments" aria-label="${escapeHtml(answer.author)} 的回答下的评论">
-                ${comments ? `<ul>${comments}</ul>` : ''}
+            <section class="tp-zhihu-comments" id="tp-zhihu-thread" ${state.zhihuCommentsOpen ? '' : 'hidden'} aria-label="${escapeHtml(answer.author)} 的回答下的评论">
                 <form data-form="zhihu-comment" data-id="${index}">
                     <input name="body" aria-label="评论第 ${index + 1} 条回答" placeholder="写下你的评论…" maxlength="${MAX_ZHIHU_COMMENT_CHARS}" required value="${escapeHtml(state.zhihuCommentDrafts[index] || '')}">
                     <button class="tp-zhihu-primary" type="submit">发送</button>
                 </form>
+                ${comments ? `<ul>${comments}</ul>` : ''}
             </section>
         </article>`;
+    }
+
+    function zhihuClearControl(all) {
+        const label = all ? '清空问题缓存' : '删除本题';
+        const scope = all ? '当前聊天的全部知乎问题' : '此问题';
+        return `<details class="tp-zhihu-clear">
+            <summary>${icon('trash')}${label}</summary>
+            <p>将删除${scope}及对应的回答、赞同和评论。</p>
+            <div class="tp-zhihu-actions">
+                <button type="button" data-action="zhihu-cancel-clear">取消</button>
+                <button type="button" data-action="zhihu-clear" data-id="${all ? 'all' : 'one'}">确认删除</button>
+            </div>
+        </details>`;
     }
 
     function zhihuHeaderAction(count) {
@@ -1627,7 +1674,8 @@ export function createTidePhone({ store, getContext, version }) {
                 ? '<button type="button" data-action="zhihu-connect">设置连接</button>'
                 : `<button type="button" data-action="zhihu-retry">${count ? '继续获取' : '获取'}${remaining ? ' ' + remaining + ' 条' : ''}回答</button>`;
         }
-        return `<small role="status">${escapeHtml(question.author)} 提问 · ${count} 个回答</small>
+        return `<div class="tp-zhihu-info"><small role="status">${escapeHtml(question.author)} 提问 · ${count} 个回答</small>
+            ${zhihuController ? '' : zhihuClearControl(false)}</div>
             ${state.zhihuError ? `<p role="alert">${escapeHtml(state.zhihuError)}</p>` : ''}
             ${action ? `<div class="tp-zhihu-actions">${action}</div>` : ''}`;
     }
@@ -1641,6 +1689,17 @@ export function createTidePhone({ store, getContext, version }) {
         const offline = getContext()?.tidePreviewIdentities && (settings.chatConnectionMode === 'direct'
             ? settings.chatViaBackend : settings.chatProfileId === 'preview-chat');
         const subtitle = [getContext()?.name2, offline && '离线示例'].filter(Boolean).join(' · ');
+        const selected = current?.answers[state.zhihuIndex];
+        if (selected) {
+            const stop = zhihuDetailController ? '<button class="tp-zhihu-primary" data-action="zhihu-stop-detail">停止生成</button>' : '';
+            return `<section class="tp-app tp-zhihu">
+                ${appHeader('知乎', '回答详情', stop, 'zhihu-list')}
+                <div class="tp-scroll tp-app-body">
+                    <h3 class="tp-zhihu-question">${escapeHtml(current.title)}</h3>
+                    ${renderZhihuAnswer(selected, state.zhihuIndex)}
+                </div>
+            </section>`;
+        }
         const header = appHeader('知乎', subtitle, editing ? '' : zhihuHeaderAction(current.answers.length),
             editing && current ? 'zhihu-back' : 'home');
         let body;
@@ -1655,7 +1714,7 @@ export function createTidePhone({ store, getContext, version }) {
                 </label>
                 ${problem ? `<small>${escapeHtml(problem)}</small>
                 <button type="button" class="tp-zhihu-primary" data-action="zhihu-connect">设置连接</button>` : `
-                <small>${offline ? '离线演示' : '一次调用生成全部回答和评论'}，可随时停止。</small>
+                <small>先生成回答摘要，点开后加载全文和评论。</small>
                 <button class="tp-zhihu-primary" type="submit">发布并获取${target ? ' ' + target + ' 条' : ''}回答</button>`}
             </form>
             ${questions.length ? `<label class="tp-field tp-zhihu-history">
@@ -1664,17 +1723,18 @@ export function createTidePhone({ store, getContext, version }) {
                     <option value="">选择之前的问题</option>
                     ${questions.map(q => `<option value="${escapeHtml(q.id)}">${escapeHtml(q.title)}</option>`).join('')}
                 </select>
-            </label>` : ''}`;
+            </label>${zhihuClearControl(true)}` : ''}`;
         } else {
             body = `<div class="tp-zhihu-question">
                 <h3>${escapeHtml(current.title)}</h3>
                 <div data-zhihu-info>${zhihuQuestionInfo(current)}</div>
-            </div>${current.answers.map(renderZhihuAnswer).join('')}`;
+            </div>${current.answers.map(renderZhihuPreview).join('')}`;
         }
         return `<section class="tp-app tp-zhihu">${header}<div class="tp-scroll tp-app-body">${body}</div></section>`;
     }
 
     function resetZhihu() {
+        closeZhihuDetail();
         zhihuController?.abort();
         zhihuController = null;
         state.zhihuId = '';
@@ -1693,12 +1753,52 @@ export function createTidePhone({ store, getContext, version }) {
         if (editing) contentEl.querySelector('textarea')?.focus();
     }
 
+    function closeZhihuDetail() {
+        zhihuDetailController?.abort();
+        zhihuDetailController = null;
+        state.zhihuDetailError = '';
+        state.zhihuIndex = -1;
+        state.zhihuCommentsOpen = false;
+    }
+
+    async function openZhihuDetail(index) {
+        const question = getData().zhihuQuestions.find(item => item.id === state.zhihuId);
+        const answer = question?.answers[index];
+        if (!answer || zhihuDetailController) return;
+        if (state.zhihuIndex < 0) state.zhihuListScroll = contentEl.querySelector('.tp-scroll').scrollTop;
+        state.zhihuIndex = index;
+        state.zhihuDetailError = '';
+        state.scrollRequest = 'top';
+        const settings = appConnection('zhihu');
+        if (answer.content || phoneGenerationProblem(false, settings)) return render();
+        const chatKey = store.getChatKey();
+        const controller = new AbortController();
+        zhihuDetailController = controller;
+        render();
+        try {
+            const full = await requestZhihuDetail({ context: getContext(), settings, question, index, signal: controller.signal });
+            if (controller.signal.aborted || store.getChatKey() !== chatKey) return;
+            store.updateData(data => {
+                const current = data.zhihuQuestions.find(item => item.id === question.id)?.answers[index];
+                if (!current || current.content || current.author !== answer.author || current.preview !== answer.preview) return;
+                current.content = full.content;
+                current.comments = full.comments;
+            });
+        } catch (error) {
+            if (!controller.signal.aborted && store.getChatKey() === chatKey) state.zhihuDetailError = error.message;
+        } finally {
+            if (zhihuDetailController === controller) {
+                zhihuDetailController = null;
+                if (state.open && state.app === 'zhihu' && store.getChatKey() === chatKey) render();
+            }
+        }
+    }
+
     function updateZhihuProgress(question, appendedAnswer) {
-        if (!state.open || state.app !== 'zhihu' || state.zhihuId !== question.id) return;
-        // Keep the reader's scroll position and any focused comment editor intact.
+        if (!state.open || state.app !== 'zhihu' || state.zhihuId !== question.id || state.zhihuIndex >= 0) return;
         const count = question.answers.length;
         if (appendedAnswer) {
-            contentEl.querySelector('.tp-app-body').insertAdjacentHTML('beforeend', renderZhihuAnswer(appendedAnswer, count - 1));
+            contentEl.querySelector('.tp-app-body').insertAdjacentHTML('beforeend', renderZhihuPreview(appendedAnswer, count - 1));
             contentEl.querySelector('[data-zhihu-count]').textContent = count;
         } else {
             contentEl.querySelector('.tp-header-extra').innerHTML = zhihuHeaderAction(count) + settingsButton();
@@ -1853,7 +1953,7 @@ export function createTidePhone({ store, getContext, version }) {
         const labels = { recent: `最近 ${scope.recent} 楼`, range: `#${scope.start} 至 #${scope.end}`, all: '全部历史', none: '不读主线' };
         const demo = getContext()?.tidePreviewIdentities && (settings.chatConnectionMode === 'direct'
             ? settings.chatViaBackend : settings.chatProfileId === 'preview-chat');
-        const subtitle = [getContext()?.name2, demo && '离线摘录'].filter(Boolean).join(' · ');
+        const subtitle = [getContext()?.name2, demo && '离线示例'].filter(Boolean).join(' · ');
         const history = getData().loreMessages;
         const busy = !!loreController;
         const disabled = busy ? 'disabled' : '';
@@ -1862,10 +1962,12 @@ export function createTidePhone({ store, getContext, version }) {
             const remove = `<button type="button" data-action="lore-delete" data-id="${index}" aria-label="删除第 ${index + 1} 条消息" ${disabled}>${state.loreConfirm === String(index) ? '确认删除' : icon('trash')}</button>`;
             const body = escapeHtml(message.content);
             if (message.role === 'user') return `<div class="tp-lore-pair">${remove}<p class="tp-lore-question">${body}</p></div>`;
+            const formatted = body.replace(/^\*\*([^*\r\n]+)\*\*/gm, '<strong>$1</strong>');
             return `<article class="tp-lore-answer">
-                <div>${body}</div>
+                <div>${formatted}</div>
                 <footer>
                     <button type="button" data-action="lore-copy" data-id="${index}">${icon('copy')} 复制正文</button>
+                    ${loreBody(message.content) === message.content ? '' : `<button type="button" data-action="lore-copy-all" data-id="${index}">${icon('copy')} 复制完整条目</button>`}
                     ${message.detached ? '' : `<button type="button" data-action="lore-retry" data-id="${index}" ${disabled}>${icon('refresh')} 重新生成</button>`}
                     ${remove}
                 </footer>
@@ -1884,17 +1986,17 @@ export function createTidePhone({ store, getContext, version }) {
                     ${!history.length && !busy ? `
                         <div class="tp-lore-intro">
                             <span class="tp-empty-icon">${icon('book')}</span>
-                            <h3>想留下哪段设定？</h3>
-                            <p>可以先问剧情，再把喜欢的设定整理成世界书正文。</p>
-                            <button type="button" data-action="lore-example">把这段剧情里的地点整理成一条世界书正文${icon('edit')}</button>
+                            <h3>请问您想要生成什么世界书条目？</h3>
+                            <p>根据您的要求和所选资料，<br>生成条目正文及蓝绿灯、关键词和位置建议。</p>
+                            <button type="button" data-action="lore-example">写一条世界书设定：每逢大雾，渡船只接持灯的乘客。${icon('edit')}</button>
                         </div>` : ''}
                     ${busy ? `<p class="tp-lore-question">${state.loreRetry < 0 ? escapeHtml(state.loreDraft) : '正在重新生成，成功后替换原回复'}</p>
-                        <div class="tp-lore-answer" data-lore-partial>${escapeHtml(state.lorePartial || '正在整理…')}</div>` : ''}
+                        <div class="tp-lore-answer" data-lore-partial>${escapeHtml(state.lorePartial || '正在编写条目…')}</div>` : ''}
                     ${state.loreError ? `<p role="alert">${escapeHtml(state.loreError)}</p>` : ''}
                 </div>
                 ${problem ? `<button class="tp-lore-connect" type="button" data-action="lore-connect">${escapeHtml(problem)} ${icon('arrow')}</button>` : ''}
                 <form data-form="lore" class="tp-lore-form">
-                    <textarea name="question" rows="2" maxlength="8000" required aria-label="提问或描述条目要求" placeholder="${busy ? '等待回复…' : '问剧情，或描述想保存的设定…'}" ${busy ? 'disabled' : ''}>${busy ? '' : escapeHtml(state.loreDraft)}</textarea>
+                    <textarea name="question" rows="2" maxlength="8000" required aria-label="提问或描述条目要求" placeholder="${busy ? '等待回复…' : '描述新设定，或说说想怎么修改…'}" ${busy ? 'disabled' : ''}>${busy ? '' : escapeHtml(state.loreDraft)}</textarea>
                     ${busy ? '<button class="tp-secondary-button" type="button" data-action="lore-stop">停止</button>'
                         : `<button type="submit" class="tp-primary-button" aria-label="发送" ${problem ? 'disabled' : ''}>${icon('send')}</button>`}
                 </form>
@@ -2091,7 +2193,11 @@ export function createTidePhone({ store, getContext, version }) {
     }
 
     function editedSettings() {
-        return state.settingsApp ? appSettings.read(state.settingsApp) : getSettings();
+        const settings = state.settingsApp ? appSettings.read(state.settingsApp) : getSettings();
+        if (state.settingsApp === 'mcseas' && state.pendingPresetName !== null) {
+            return { ...settings, chatPresetMode: 'picked', chatPresetName: state.pendingPresetName };
+        }
+        return settings;
     }
 
     function saveSetting(name, value) {
@@ -2126,6 +2232,7 @@ export function createTidePhone({ store, getContext, version }) {
         const keyword = state.worldbookFilter.trim().toLowerCase();
         state.worldbookEditor = {
             book, picked: new Set(picked.map(entry => entry.uid)),
+            pickedOnly: state.pickedBooksOnly,
             filter: name.toLowerCase().includes(keyword) ? '' : state.worldbookFilter,
             scroll: contentEl.querySelector('.tp-scroll').scrollTop,
         };
@@ -2151,9 +2258,10 @@ export function createTidePhone({ store, getContext, version }) {
     }
 
     function worldbookRows() {
-        const { book, picked, filter } = state.worldbookEditor;
+        const { book, picked, filter, pickedOnly } = state.worldbookEditor;
         const keyword = filter.trim().toLowerCase();
-        const rows = keyword ? book.entries.filter(entry => matchesWorldbookEntry(entry, keyword)) : book.entries;
+        const rows = book.entries.filter(entry => (!pickedOnly || picked.has(entry.uid))
+            && (!keyword || matchesWorldbookEntry(entry, keyword)));
         return rows.map(entry => `
             <label class="tp-check-row ${entry.enabled ? '' : 'is-disabled'}">
                 <input type="checkbox" data-world-entry="${escapeHtml(entry.uid)}" ${picked.has(entry.uid) ? 'checked' : ''}>
@@ -2164,7 +2272,7 @@ export function createTidePhone({ store, getContext, version }) {
     }
 
     function renderWorldbookEditor() {
-        const { book, picked, filter } = state.worldbookEditor;
+        const { book, picked, filter, pickedOnly } = state.worldbookEditor;
         const confirm = '<button type="button" class="tp-primary-button" data-action="worldbook-confirm">确认选择</button>';
         return `<section class="tp-app tp-book-editor">
             ${appHeader('选择条目', book.name, confirm, 'worldbook-cancel')}
@@ -2176,19 +2284,24 @@ export function createTidePhone({ store, getContext, version }) {
                     <button type="button" class="tp-mini-button" data-action="worldbook-all">全选（含禁用）</button>
                     <button type="button" class="tp-mini-button danger" data-action="worldbook-clear">清空</button>
                 </div>
-                <div class="tp-book-count" aria-live="polite">全书已选 <b data-book-count>${picked.size}</b> / ${book.entries.length} 条</div>
+                <div class="tp-book-count"><span aria-live="polite">全书已选 <b data-book-count>${picked.size}</b> / ${book.entries.length} 条</span>
+                    <button type="button" class="tp-mini-button" data-action="picked-entries" aria-pressed="${pickedOnly}">${pickedOnly ? '显示全部条目' : '只看已选条目'}</button>
+                </div>
             </div>
             <div class="tp-scroll tp-app-body tp-worldbook-entries">${worldbookRows()}</div>
         </section>`;
     }
 
+    function startMcseasPresetPick(name) {
+        state.pendingPresetName = name;
+        state.presetPicks = null;
+        state.presetChanged = true;
+        render();
+    }
+
     function savePresetSnapshot() {
         const settings = editedSettings();
-        const context = getContext() || {};
-        // Resolve names at send time so the snapshot follows the active chat.
-        const blocks = getPresetBlocks(context, settings.chatPresetName, {
-            userName: '{{user}}', characterName: '{{char}}',
-        });
+        const blocks = presetSourceBlocks(getContext(), settings.chatPresetName);
         const picked = state.presetPicks instanceof Set
             ? state.presetPicks
             : new Set(settings.chatPresetSnapshot.map(item => item.identifier));
@@ -2205,7 +2318,13 @@ export function createTidePhone({ store, getContext, version }) {
             announce('至少勾选一个预设条目');
             return;
         }
-        saveSetting('chatPresetSnapshot', snapshot);
+        if (state.settingsApp === 'mcseas') {
+            const scope = { ...mcseas.current().scope, chatPresetMode: 'picked', chatPresetName: settings.chatPresetName };
+            store.updateAppSettings('mcseas', { scope, chatPresetSnapshot: snapshot });
+            state.pendingPresetName = null;
+        } else {
+            saveSetting('chatPresetSnapshot', snapshot);
+        }
         state.presetChanged = false;
         state.presetPicks = new Set(snapshot.map(item => item.identifier));
         announce(`已保存 ${snapshot.length} 个预设条目`);
@@ -2356,8 +2475,8 @@ export function createTidePhone({ store, getContext, version }) {
                 </div>
                 ${toggleRow('发送温度', '个别模型不接受温度参数时关闭', 'chatSendTemperature', settings.chatSendTemperature !== false)}
                 ${toggleRow('流式输出', '分段接收模型回复，需服务商支持', 'chatStream', settings.chatStream === true)}
-                <p class="tp-settings-copy" data-reply-info>${settings.appReplyLimitSet ? '已使用手动上限，过短可能截断内容。' : '自动按任务调整上限，填写数值可指定固定上限。'}</p>
-                <button type="button" class="tp-secondary-button" data-action="reply-auto">恢复自动长度</button>
+                <p class="tp-settings-copy" data-reply-info>${settings.appReplyLimitSet ? '已使用手动上限，过短可能截断内容。' : '可单独调整本应用每次回复的上限。'}</p>
+                <button type="button" class="tp-secondary-button" data-action="reply-auto">恢复默认上限（${DEFAULT_SETTINGS.chatMaxTokens}）</button>
             </section>
         `;
     }
@@ -2366,10 +2485,15 @@ export function createTidePhone({ store, getContext, version }) {
         const keyword = state.worldbookFilter.trim().toLowerCase();
         const books = state.worldbooks.map(book => {
             const picked = selectedBooks.get(book.name);
+            if (state.pickedBooksOnly && !picked?.size) return '';
             if (keyword && !book.name.toLowerCase().includes(keyword)
                 && !book.entries.some(entry => matchesWorldbookEntry(entry, keyword))) return '';
             const count = book.entries.length;
             let summary = picked ? `已选 ${picked.size} / ${count} 条` : `${count} 个条目`;
+            if (picked?.size) {
+                const titles = book.entries.filter(entry => picked.has(entry.uid)).slice(0, 3).map(entry => entry.title);
+                if (titles.length) summary += ' · ' + escapeHtml(titles.join('、')) + (picked.size > titles.length ? '…' : '');
+            }
             if (!count) summary = book.loadFailed ? '读取失败，点此重试' : '没有可读取的正文条目';
             return `<button type="button" class="tp-worldbook-book" data-action="worldbook-open"
                     data-worldbook="${escapeHtml(book.name)}" ${state.worldbooksLoading ? 'disabled' : ''}>
@@ -2379,7 +2503,7 @@ export function createTidePhone({ store, getContext, version }) {
                 ${count ? `<span>${picked ? '修改' : '选条目'} ${icon('arrow')}</span>` : ''}
             </button>`;
         }).join('');
-        return books || `<p class="tp-settings-copy">${keyword ? '没有匹配筛选词的世界书或条目。' : '当前没有可读取的世界书。'}</p>`;
+        return books || `<p class="tp-settings-copy">${keyword ? '没有匹配筛选词的世界书或条目。' : state.pickedBooksOnly ? '没有已选的世界书。' : '当前没有可读取的世界书。'}</p>`;
     }
 
     function renderReadSettings(settings, login = false) {
@@ -2437,6 +2561,7 @@ export function createTidePhone({ store, getContext, version }) {
                             <span>筛选世界书或条目</span>
                             <input data-ui-input="worldbookFilter" type="search" maxlength="80" value="${escapeHtml(state.worldbookFilter)}" placeholder="按书名、标题、关键词搜索……" autocomplete="off">
                         </label>
+                        <button type="button" class="tp-mini-button" data-action="picked-books" aria-pressed="${state.pickedBooksOnly}">${state.pickedBooksOnly ? '显示全部书' : '只看已选书'}</button>
                         <div class="tp-worldbook-list">${worldbookList(selectedBooks)}</div>
                     `
                     : ''}
@@ -2502,17 +2627,7 @@ export function createTidePhone({ store, getContext, version }) {
         const picks = settings.chatPresetMode === 'picked' ? currentPresetPicks(settings, blocks) : new Set();
         const blockPicker = settings.chatPresetMode === 'picked'
             ? `
-                <div class="tp-worldbook-list">
-                    ${blocks.map(block => `
-                        <label class="tp-check-row ${block.enabled ? '' : 'is-disabled'}">
-                            <input type="checkbox" data-preset-pick="${escapeHtml(block.identifier)}" ${picks.has(block.identifier) ? 'checked' : ''}>
-                            <span>
-                                <strong>${escapeHtml(block.name)}</strong>
-                                <small>${block.enabled ? '启用' : '关闭'} · ${block.role} · ${block.afterHistory ? '历史后' : '历史前'} · ${block.content.length} 字</small>
-                            </span>
-                        </label>
-                    `).join('') || '<p class="tp-settings-copy">这份预设没有可选的文字条目。</p>'}
-                </div>
+                <div class="tp-worldbook-list">${presetRows(blocks, picks, escapeHtml)}</div>
                 <button type="button" class="tp-secondary-button" data-action="freeze-preset">${icon('check')} 把当前勾选冻结成快照</button>
                 <p class="tp-settings-copy">已保存 ${settings.chatPresetSnapshot.length} 个条目。原预设变更后，重新勾选并保存即可更新快照。</p>
             `
@@ -2531,6 +2646,8 @@ export function createTidePhone({ store, getContext, version }) {
                 ${settings.chatPresetMode === 'live'
                     ? `<p class="tp-settings-copy">每次发送时读取酒馆当前预设${liveName ? `“${escapeHtml(liveName)}”` : ''}中启用的条目。</p>`
                     : enabled}
+                ${state.settingsApp === 'mcseas' && settings.chatPresetMode === 'preset' && selectedName
+                    ? '<button type="button" class="tp-secondary-button" data-action="pick-preset-items">改为逐条勾选</button>' : ''}
                 ${blockPicker}
             `
             : '';
@@ -2948,8 +3065,10 @@ export function createTidePhone({ store, getContext, version }) {
             state.worldbooksToken += 1;
             state.worldbookEditor = null;
             state.worldbookFilter = '';
+            state.pickedBooksOnly = false;
             state.presetPicks = null;
             state.presetChanged = false;
+            state.pendingPresetName = null;
             state.settingsScroll = 0;
             state.promptKey = '';
             state.scrollRequest = 'top';
@@ -3222,6 +3341,7 @@ export function createTidePhone({ store, getContext, version }) {
 
     function openLoginScope() {
         state.worldbookFilter = '';
+        state.pickedBooksOnly = false;
         const settings = appConnection('chat');
         const n = settings.chatReadRecent;
         state.loginScope ??= {
@@ -3756,9 +3876,14 @@ export function createTidePhone({ store, getContext, version }) {
             if (target.checked) picked.add(target.dataset.worldEntry);
             else picked.delete(target.dataset.worldEntry);
             contentEl.querySelector('[data-book-count]').textContent = picked.size;
+            if (state.worldbookEditor.pickedOnly) {
+                const rows = contentEl.querySelector('.tp-worldbook-entries');
+                target.closest('label').remove();
+                if (!rows.children.length) rows.innerHTML = worldbookRows();
+            }
             return;
         }
-        if (target?.matches?.('[data-preset-pick]')) {
+        if (state.settingsApp && target.matches('[data-preset-pick]')) {
             const settings = editedSettings();
             const blocks = getPresetBlocks(getContext() || {}, settings.chatPresetName);
             const picks = currentPresetPicks(settings, blocks);
@@ -3803,6 +3928,12 @@ export function createTidePhone({ store, getContext, version }) {
                 : numberSettings.has(name)
                     ? Number(target.value)
                     : target.value;
+            if (state.settingsApp === 'mcseas' && (name === 'chatPresetName' || name === 'chatPresetMode')) {
+                const settings = editedSettings();
+                if (name === 'chatPresetMode' && value === 'picked') return startMcseasPresetPick(settings.chatPresetName);
+                if (name === 'chatPresetName' && settings.chatPresetMode === 'picked') return startMcseasPresetPick(value);
+                state.pendingPresetName = null;
+            }
             const saved = saveSetting(name, value);
             if (name === 'launcherSize') applyAppearance();
             if (name === 'chatMaxTokens') contentEl.querySelector('[data-reply-info]').textContent = '已使用手动上限，过短可能截断内容。';
@@ -3849,7 +3980,7 @@ export function createTidePhone({ store, getContext, version }) {
         } catch (error) { announce(error.message); }
     }
 
-    function insertWechatText(editor, text) {
+    function insertEditorText(editor, text) {
         if (!editor || editor.disabled) return;
         const { selectionStart, selectionEnd } = editor;
         if (editor.value.length + text.length - (selectionEnd - selectionStart) > editor.maxLength) return announce('消息太长了');
@@ -3867,7 +3998,7 @@ export function createTidePhone({ store, getContext, version }) {
         }
         const popover = contentEl.querySelector('.wx-popover[open]');
         if (popover) popover.open = false;
-        insertWechatText(contentEl.querySelector('.wx-group-chat textarea'), `@${name} `);
+        insertEditorText(contentEl.querySelector('.wx-group-chat textarea'), `@${name} `);
     }
 
     function showGroupDialog(html) {
@@ -3921,10 +4052,12 @@ export function createTidePhone({ store, getContext, version }) {
         if (action === 'app-settings' && appPrompts[state.app]) {
             state.settingsScroll = contentEl.querySelector('.tp-scroll')?.scrollTop || 0;
             state.settingsApp = state.app;
+            state.pendingPresetName = null;
             state.app = 'settings';
             state.settingsTab = 'read';
             state.scrollRequest = 'top';
             state.worldbookFilter = '';
+            state.pickedBooksOnly = false;
             state.presetPicks = null;
             state.presetChanged = false;
             state.promptKey = '';
@@ -3944,6 +4077,7 @@ export function createTidePhone({ store, getContext, version }) {
             state.settingsApp = '';
             state.scrollRequest = state.settingsScroll;
             state.worldbookFilter = '';
+            state.pickedBooksOnly = false;
             return render();
         }
         if (action === 'prompt-reset-all' || action === 'prompt-cancel') {
@@ -3972,6 +4106,41 @@ export function createTidePhone({ store, getContext, version }) {
         if (action.startsWith('sg-')) return shop.click(target);
         if (action.startsWith('ms-')) return mcseas.click(target);
         if (action === 'zhihu-back') return showZhihu(state.zhihuId);
+        if (action === 'zhihu-open') return openZhihuDetail(Number(id));
+        if (action === 'zhihu-load') return openZhihuDetail(state.zhihuIndex);
+        if (action === 'zhihu-list') {
+            closeZhihuDetail();
+            state.scrollRequest = state.zhihuListScroll;
+            return render();
+        }
+        if (action === 'zhihu-stop-detail') {
+            zhihuDetailController?.abort();
+            zhihuDetailController = null;
+            state.zhihuDetailError = '已停止生成';
+            return render();
+        }
+        if (action === 'zhihu-comments') {
+            state.zhihuCommentsOpen = !state.zhihuCommentsOpen;
+            render();
+            if (state.zhihuCommentsOpen) contentEl.querySelector('.tp-zhihu-stats').scrollIntoView({ block: 'start' });
+            return;
+        }
+        if (action === 'zhihu-cancel-clear') {
+            target.closest('details').open = false;
+            return;
+        }
+        if (action === 'zhihu-clear') {
+            if (displayedChatKey !== store.getChatKey()) return refresh('switch');
+            const all = id === 'all';
+            store.updateData(draft => {
+                draft.zhihuQuestions = all ? [] : draft.zhihuQuestions.filter(item => item.id !== state.zhihuId);
+            });
+            if (all) state.zhihuId = '';
+            else resetZhihu();
+            state.scrollRequest = 'top';
+            render();
+            return announce(all ? '已清空本聊天的知乎问题缓存' : '已删除本题');
+        }
         if (action === 'zhihu-edit') return showZhihu(state.zhihuId, true);
         if (action === 'zhihu-retry') return requestZhihuDiscussion();
         if (action === 'zhihu-stop') {
@@ -4064,12 +4233,14 @@ export function createTidePhone({ store, getContext, version }) {
             render();
             return;
         }
-        if (action === 'lore-copy') {
+        if (action === 'lore-copy' || action === 'lore-copy-all') {
             const message = data.loreMessages[Number(id)];
             if (message?.role !== 'assistant') return;
             const manual = () => announce('请选中或长按正文复制');
             if (!navigator.clipboard?.writeText) return manual();
-            navigator.clipboard.writeText(message.content).then(() => announce('正文已复制'), manual);
+            const full = action === 'lore-copy-all';
+            const text = full ? message.content : loreBody(message.content);
+            navigator.clipboard.writeText(text).then(() => announce(full ? '完整条目已复制' : '正文已复制'), manual);
             return;
         }
         if (action === 'sms-open' || action === 'sms-list') {
@@ -4117,10 +4288,10 @@ export function createTidePhone({ store, getContext, version }) {
             return render();
         }
         if (action === 'wx-stickers') {
-            const editor = target.form.elements.namedItem('text');
-            if (editor.disabled) return;
+            const editor = target.form.querySelector('[name="text"], [name="body"], [name="message"]');
+            if (!editor || editor.disabled) return;
             editor.dataset.stickerEditor = '';
-            return target.closest('.tp-wx-shell').insertAdjacentHTML('beforeend', stickers.panel());
+            return target.closest('.tp-app').insertAdjacentHTML('beforeend', stickers.panel());
         }
         if (action === 'wx-sticker-tab' || action === 'wx-sticker-manage') {
             const managing = action === 'wx-sticker-manage' && target.dataset.managing !== 'true';
@@ -4133,7 +4304,7 @@ export function createTidePhone({ store, getContext, version }) {
             target.closest('.wx-sticker-sheet').remove();
             if (!editor) return;
             delete editor.dataset.stickerEditor;
-            if (action === 'wx-sticker-add') insertWechatText(editor, `[表情包：${target.dataset.name}]`);
+            if (action === 'wx-sticker-add') insertEditorText(editor, `[表情包：${target.dataset.name}]`);
             return;
         }
         if (action === 'wx-update') return void updateWechat();
@@ -4431,6 +4602,16 @@ export function createTidePhone({ store, getContext, version }) {
             else saveSetting('worldbookSelection', selection);
             return render();
         }
+        if (action === 'picked-books') {
+            state.pickedBooksOnly = !state.pickedBooksOnly;
+            return render();
+        }
+        if (action === 'picked-entries') {
+            const editor = state.worldbookEditor;
+            editor.pickedOnly = !editor.pickedOnly;
+            state.scrollRequest = 'top';
+            return render();
+        }
         if (action === 'worldbook-open') return void openWorldbookEditor(target);
         if (action === 'worldbook-cancel') return closeWorldbookEditor(false);
         if (action === 'worldbook-confirm') return closeWorldbookEditor(true);
@@ -4444,6 +4625,7 @@ export function createTidePhone({ store, getContext, version }) {
             }
             return render();
         }
+        if (action === 'pick-preset-items') return startMcseasPresetPick(editedSettings().chatPresetName);
         if (action === 'freeze-preset') {
             savePresetSnapshot();
             return;

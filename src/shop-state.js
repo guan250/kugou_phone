@@ -11,6 +11,7 @@ export const DEFAULT_SHOP_STATE = Object.freeze({
     outbox: Object.freeze([]),
     pendingUpdates: Object.freeze([]),
     notices: Object.freeze([]),
+    recent: Object.freeze([]),
 });
 
 const MAX_ID_CHARS = 128;
@@ -335,7 +336,10 @@ function normalizeNotices(value, makeId) {
     for (const entry of value) {
         const product = normalizeProduct(entry?.product, { makeId });
         const body = typeof entry?.text === 'string' ? entry.text.trim() : '';
-        if (product?.shop && body) notices.push({ product, text: body });
+        if (!product?.shop || !body) continue;
+        if (!product.feature) product.feature = product.title;
+        notices.push({ product, text: body });
+        if (notices.length === 15) break;
     }
     return notices;
 }
@@ -412,6 +416,7 @@ export function normalizeShopState(raw, legacyAccounts, makeId) {
         pendingUpdates: Array.isArray(source.pendingUpdates)
             ? source.pendingUpdates.filter(event => typeof event === 'string' && event.trim()) : [],
         notices: normalizeNotices(source.notices, makeId),
+        recent: normalizeProducts(source.recent, makeId).slice(0, 8),
     };
     migrateLegacy(source, legacyAccounts, makeId, state);
     return state;

@@ -1,4 +1,20 @@
-import { getChatPresetNames, getWorldbookCatalog } from './phone-chat.js';
+import { getChatPresetNames, getPresetBlocks, getWorldbookCatalog } from './phone-chat.js';
+
+// Keep macros intact until a request is built for the active chat.
+export function presetSourceBlocks(context, name) {
+    return getPresetBlocks(context, name, { userName: '{{user}}', characterName: '{{char}}' });
+}
+
+export function presetRows(blocks, picks, escapeHtml) {
+    return blocks.map(block => `
+        <label class="tp-check-row ${block.enabled === false ? 'is-disabled' : ''}">
+            <input type="checkbox" data-preset-pick="${escapeHtml(block.identifier)}" ${picks.has(block.identifier) ? 'checked' : ''}>
+            <span>
+                <strong>${escapeHtml(block.name)}</strong>
+                <small>${block.enabled == null ? '已存快照' : block.enabled ? '启用' : '关闭'} · ${block.role} · ${block.afterHistory ? '历史后' : '历史前'} · ${block.content.length} 字</small>
+            </span>
+        </label>`).join('') || '<p class="tp-settings-copy">这份预设没有可选的文字条目。</p>';
+}
 
 export const supplements = [
     ['chatIncludeCharacterCard', '角色卡资料'], ['chatIncludeVariables', '当前变量'],
@@ -49,9 +65,10 @@ export function createScopeFields({ getContext, getDraft, escapeHtml, bookPrefix
             </section>
             <section>
                 <label class="tp-field"><strong>预设</strong>${select('chatPresetMode', scope.chatPresetMode, [
-                    ['none', '不使用'], ['live', '跟随酒馆当前预设'], ['preset', '指定酒馆预设'], ['picked', '本应用保存的预设快照'],
+                    ['none', '不使用'], ['live', '跟随酒馆当前预设'], ['preset', '指定预设 · 全部启用项'], ['picked', '自己勾选预设条目'],
                 ])}</label>
-                <fieldset data-when="chatPresetMode" data-value="preset">${select('chatPresetName', scope.chatPresetName, named)}</fieldset>
+                <fieldset data-when="chatPresetMode" data-value="preset picked">${select('chatPresetName', scope.chatPresetName, named)}</fieldset>
+                <div class="ms-preset-rows" hidden></div>
             </section>
             <section>${supplements.map(([key, label]) => toggle(key, label)).join('')}</section>`;
     }
@@ -74,6 +91,8 @@ export function createScopeFields({ getContext, getDraft, escapeHtml, bookPrefix
                         ${escapeHtml(entry.title)}${entry.enabled ? '' : '（已禁用）'}</label>`).join('')}
                 </details>`;
             }).join('') || '没有可用的世界书';
+            if (books.length) container.insertAdjacentHTML('afterbegin',
+                `<button type="button" data-action="${bookPrefix}-picked" aria-pressed="false">只看已选条目</button>`);
             const selectedCount = draft.worldbookSelection.reduce((sum, book) => sum + book.entries.length, 0);
             const missing = selectedCount - container.querySelectorAll('input:checked').length;
             if (missing > 0 && !books.some(book => book.loadFailed)) {
@@ -85,10 +104,26 @@ export function createScopeFields({ getContext, getDraft, escapeHtml, bookPrefix
         }
     }
 
+    function syncPresetRows(rows) {
+        const draft = getDraft();
+        rows.hidden = draft.chatPresetMode !== 'picked';
+        if (rows.hidden) return;
+        if (!draft.presetBlocks) {
+            const blocks = presetSourceBlocks(getContext(), draft.chatPresetName);
+            const saved = draft.chatPresetSnapshot;
+            const ids = new Set(blocks.map(block => block.identifier));
+            draft.presetBlocks = blocks.concat(saved.filter(block => !ids.has(block.identifier)));
+            if (!saved.length) draft.chatPresetSnapshot = blocks.filter(block => block.enabled);
+        }
+        const picks = new Set(draft.chatPresetSnapshot.map(block => block.identifier));
+        rows.innerHTML = draft.chatPresetName || draft.presetBlocks.length ? presetRows(draft.presetBlocks, picks, escapeHtml) : '';
+    }
+
     function syncOptions(form) {
         for (const group of form.querySelectorAll('[data-when]')) {
-            group.hidden = group.disabled = form.elements.namedItem(group.dataset.when).value !== group.dataset.value;
+            group.hidden = group.disabled = !group.dataset.value.split(' ').includes(form.elements.namedItem(group.dataset.when).value);
         }
+        syncPresetRows(form.querySelector('.ms-preset-rows'));
         const books = form.querySelector('.ms-books');
         if (!books.hidden && !books.hasChildNodes()) void loadBooks(books);
     }
@@ -100,13 +135,21 @@ export function createScopeFields({ getContext, getDraft, escapeHtml, bookPrefix
         const preview = form.querySelector('.ms-preview');
         if (preview) preview.hidden = true;
         const book = target.closest('[data-book]');
-        if (book) {
+        if (target.hasAttribute('data-preset-pick')) {
+            const checked = form.querySelectorAll('[data-preset-pick]:checked');
+            const picks = new Set([...checked].map(box => box.dataset.presetPick));
+            scopeDraft.chatPresetSnapshot = scopeDraft.presetBlocks.filter(block => picks.has(block.identifier));
+        } else if (book) {
             const name = book.dataset.book;
             const entries = [...book.querySelectorAll('input:checked')].map(box => box.value);
             scopeDraft.worldbookSelection = scopeDraft.worldbookSelection.filter(item => item.name !== name);
             if (entries.length) scopeDraft.worldbookSelection.push({ name, entries });
         } else {
             const [key, field] = target.name.split('.');
+            if (key === 'chatPresetName') {
+                scopeDraft.presetBlocks = null;
+                scopeDraft.chatPresetSnapshot = [];
+            }
             if (field) scopeDraft[key][field] = target.type === 'number' ? target.valueAsNumber : target.value;
             else scopeDraft[key] = target.type === 'checkbox' ? target.checked : target.value;
             if (target.tagName === 'SELECT') syncOptions(form);
@@ -115,6 +158,16 @@ export function createScopeFields({ getContext, getDraft, escapeHtml, bookPrefix
 
     function click(target) {
         const action = target.dataset.action.slice(bookPrefix.length + 1);
+        if (action === 'picked') {
+            const container = target.closest('.ms-books');
+            const active = container.classList.toggle('is-picked');
+            target.setAttribute('aria-pressed', String(active));
+            target.textContent = active ? '显示全部条目' : '只看已选条目';
+            if (active) {
+                for (const book of container.querySelectorAll('[data-book]')) book.open = !!book.querySelector('input:checked');
+            }
+            return;
+        }
         if (action === 'drop-missing') {
             getDraft().worldbookSelection = [];
             for (const book of target.closest('.ms-books').querySelectorAll('[data-book]')) {
@@ -134,12 +187,14 @@ export function createScopeFields({ getContext, getDraft, escapeHtml, bookPrefix
         }
     }
 
-    function problem(scope, settings) {
+    function problem(scope) {
         if (scope.story.mode === 'range' && scope.story.start > scope.story.end) return '起始位置不能大于结束位置。';
         if (scope.story.mode === 'range' && scope.story.end >= (getContext()?.chat?.length || 0)) return '所选楼层超出主聊天，请重新选择。';
         if (scope.chatWorldbookMode === 'manual' && !scope.worldbookSelection.length) return '请至少勾选一条世界书内容。';
         if (scope.chatPresetMode === 'preset' && !scope.chatPresetName) return '请选择酒馆预设。';
-        if (scope.chatPresetMode === 'picked' && !settings.chatPresetSnapshot?.length) return '请先在 mcseas AI 的「设置 → 预设」保存快照。';
+        if (scope.chatPresetMode === 'picked' && !getDraft().chatPresetSnapshot.length) {
+            return scope.chatPresetName ? '请至少勾选一个预设条目。' : '请选择酒馆预设。';
+        }
         return '';
     }
 

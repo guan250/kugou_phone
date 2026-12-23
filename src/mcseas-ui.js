@@ -56,6 +56,11 @@ export function createMcseasUI({ store, getContext, connection, connectionProble
         page = next;
         confirmDelete = error = '';
         scopeDraft = next === 'options' ? normalizeMcseasScope(current().scope) : null;
+        if (scopeDraft) {
+            // Named presets can share identifiers with a previously frozen selection.
+            const useSaved = scopeDraft.chatPresetMode === 'picked' || !scopeDraft.chatPresetName;
+            scopeDraft.chatPresetSnapshot = useSaved ? connection().chatPresetSnapshot || [] : [];
+        }
         redraw('top');
     }
 
@@ -179,7 +184,7 @@ export function createMcseasUI({ store, getContext, connection, connectionProble
         fields.input(target);
     }
 
-    function prepared(session, scope, question, replace, signal) {
+    function prepared(session, scope, question, replace, settings, signal) {
         const history = replace ? session.messages.slice(0, -2) : session.messages;
         // A retry replaces the last turn, even when that turn was in the selected range.
         if (replace && scope.history.mode === 'range' && scope.history.end === session.messages.length / 2) {
@@ -187,7 +192,7 @@ export function createMcseasUI({ store, getContext, connection, connectionProble
             scope = { ...scope, history: end < scope.history.start ? { mode: 'none' } : { ...scope.history, end } };
         }
         return prepareMcseas({
-            context: getContext(), settings: connection(), scope, question, history, signal,
+            context: getContext(), settings, scope, question, history, signal,
         });
     }
 
@@ -204,10 +209,12 @@ export function createMcseasUI({ store, getContext, connection, connectionProble
         };
         if (scope.history.mode === 'range' && scope.history.start > scope.history.end) return report('起始位置不能大于结束位置。');
         if (scope.history.mode === 'range' && scope.history.end > session.messages.length / 2) return report('所选轮次超出本次 AI 对话，请重新选择。');
-        const problem = fields.problem(scope, connection());
+        const problem = fields.problem(scope);
         if (problem) return report(problem);
+        const patch = { scope };
+        if (scope.chatPresetMode === 'picked') patch.chatPresetSnapshot = scopeDraft.chatPresetSnapshot;
         if (submitter?.value !== 'preview') {
-            store.updateAppSettings('mcseas', { scope });
+            store.updateAppSettings('mcseas', patch);
             show('chat');
             return;
         }
@@ -215,7 +222,7 @@ export function createMcseasUI({ store, getContext, connection, connectionProble
         submitter.disabled = true;
         report('正在整理预览…');
         try {
-            const messages = await prepared(session, scope, question.trim(), editDraft !== null);
+            const messages = await prepared(session, scope, question.trim(), editDraft !== null, { ...connection(), ...patch });
             if (!form.isConnected || preview.hidden) return;
             const names = { system: '系统', user: '用户', assistant: '助手' };
             report(messages.map(item => `【${names[item.role]}】\n${item.content || '（尚未输入）'}`).join('\n\n'));
@@ -245,7 +252,7 @@ export function createMcseasUI({ store, getContext, connection, connectionProble
         confirmDelete = error = '';
         redraw('chat-bottom');
         try {
-            const messages = await prepared(session, session.scope, question, replace, signal);
+            const messages = await prepared(session, session.scope, question, replace, settings, signal);
             if (!isCurrent()) return;
             const answer = await requestPhoneReply({
                 context: getContext(), settings, messages, signal, maxReplyChars: 32000,

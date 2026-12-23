@@ -1,3 +1,5 @@
+import { DEFAULT_SETTINGS } from './store.js';
+
 export const PHONE_RECORD_MARK = 'tide_phone_record';
 const PHONE_RECORD_NOTE_TEXT = '这是酷狗手机里的独立聊天记录，只作为主聊天背景资料，不是玩家在主线里刚发送的消息，不应单独触发回复。';
 export const PHONE_RECORD_NOTE = `<tide-phone-record hidden data-note="${PHONE_RECORD_NOTE_TEXT}"></tide-phone-record>`;
@@ -1392,7 +1394,7 @@ async function requestProfileReply({
     }
     if (!cleanText(profileId, 160)) throw new Error('请先在手机设置里选择一个酒馆连接配置');
     const stream = settings.chatStream === true;
-    const maxTokens = Math.round(positiveNumber(settings.chatMaxTokens, 900, 32, 32768));
+    const maxTokens = Math.round(positiveNumber(settings.chatMaxTokens, DEFAULT_SETTINGS.chatMaxTokens, 32, 32768));
     const custom = getCustomRequestParts(settings);
     const payload = mergeCustomBody({ max_tokens: maxTokens }, custom.includeBody, custom.excludeBody);
     if (settings.chatSendTemperature !== false) {
@@ -1426,7 +1428,7 @@ async function requestDirectReply({
     const model = cleanText(settings.chatModel, 200);
     if (!endpoint) throw new Error('请先在连接设置里填写 API 地址');
     if (!model) throw new Error('请先在连接设置里填写模型名称');
-    const maxTokens = Math.round(positiveNumber(settings.chatMaxTokens, 900, 32, 32768));
+    const maxTokens = Math.round(positiveNumber(settings.chatMaxTokens, DEFAULT_SETTINGS.chatMaxTokens, 32, 32768));
     const stream = settings.chatStream === true;
     const custom = getCustomRequestParts(settings);
     const outgoing = outgoingMessages(messages, settings);
@@ -1481,8 +1483,9 @@ ${custom.trim()}
 
 export function replySettings(settings, minimum) {
     const requested = Number(settings?.chatMaxTokens);
-    const limit = Number.isFinite(requested) ? Math.round(requested) : 0;
-    const chatMaxTokens = settings?.appReplyLimitSet && limit > 0 ? limit : Math.max(limit, minimum);
+    const limit = Number.isFinite(requested) && requested > 0 ? Math.round(requested) : DEFAULT_SETTINGS.chatMaxTokens;
+    const taskMinimum = Math.min(minimum, DEFAULT_SETTINGS.chatMaxTokens);
+    const chatMaxTokens = settings?.appReplyLimitSet ? limit : Math.max(limit, taskMinimum);
     return { ...settings, chatMaxTokens };
 }
 

@@ -12,7 +12,7 @@ function barName(value) {
     return name && !name.endsWith('吧') ? name + '吧' : name;
 }
 
-export function createYlgUI({ store, getContext, icon, escapeHtml: esc, avatars, connection, connectionProblem, announce, redraw }) {
+export function createYlgUI({ store, getContext, icon, escapeHtml: esc, avatars, stickers, connection, connectionProblem, announce, redraw }) {
     let stack = [{ page: 'home' }];
     let controller = null;
     let retry = null;
@@ -174,7 +174,7 @@ export function createYlgUI({ store, getContext, icon, escapeHtml: esc, avatars,
         return `<article class="yl-card">
             <div class="yl-by">${avatar(post.author, { mine: post.mine })}<span>${esc(post.author)}</span>${barLink(post.bar, post.id)}</div>
             <button class="yl-open" data-action="yl-post" data-id="${esc(post.id)}">
-                <strong>${esc(post.title)}</strong><span>${esc(post.body)}</span>
+                <strong>${esc(post.title)}</strong><span>${stickers.render(post.body)}</span>
             </button>
             <div class="yl-actions">
                 <button data-action="yl-post" data-id="${esc(post.id)}">${icon('chatBubble')}${pending ? '预览待发布的帖子' : post.replies.length ? post.replies.length + ' 条回复' : '查看讨论'}</button>
@@ -240,7 +240,7 @@ export function createYlgUI({ store, getContext, icon, escapeHtml: esc, avatars,
     function floorQuote(reply) {
         if (!reply.replyTo) return '';
         return `<button class="yl-quoted" data-action="yl-jump" data-id="${reply.replyTo}">
-            <strong>回复 ${reply.replyTo} 楼 · ${esc(reply.to)}</strong><span>${esc(reply.quote)}</span></button>`;
+            <strong>回复 ${reply.replyTo} 楼 · ${esc(reply.to)}</strong><span>${stickers.render(reply.quote)}</span></button>`;
     }
 
     function thread(post) {
@@ -249,14 +249,14 @@ export function createYlgUI({ store, getContext, icon, escapeHtml: esc, avatars,
         return `<article class="yl-thread" data-floor="1">
             ${barLink(post.bar, post.id)}<h2>${esc(post.title)}</h2>
             <div class="yl-by">${avatar(post.author, { mine: post.mine })}<span>${esc(post.author)}</span><b>楼主</b><small>1 楼</small></div>
-            <p>${esc(post.body)}</p>${pending ? '<small>待发布 · 点「获取回应」后吧友才能看到这条帖子</small>' : ''}
+            <p>${stickers.render(post.body)}</p>${pending ? '<small>待发布 · 点「获取回应」后吧友才能看到这条帖子</small>' : ''}
             <div class="yl-actions">${favoriteButton(post)}${likeButton(post)}</div>
         </article>
         <div class="yl-line"><strong>全部回复 ${post.replies.length}</strong></div>
         ${post.replies.map((reply, index) => `<article class="yl-floor" data-floor="${index + 2}">
             ${avatar(reply.author, { mine: reply.mine })}<div><div class="yl-by"><span>${esc(reply.author)}</span>
                 ${reply.mine ? '<b>我</b>' : reply.author === post.author ? '<b>楼主</b>' : ''}<small>${index + 2} 楼</small></div>
-            ${floorQuote(reply)}<p>${esc(reply.body)}</p>
+            ${floorQuote(reply)}<p>${stickers.render(reply.body)}</p>
             <div class="yl-actions">
                 ${muted || reply.mine ? '' : `<button data-action="yl-respond" data-id="${index + 2}">${icon('comment')}回复</button>`}
                 ${likeButton(post, index)}
@@ -268,10 +268,10 @@ export function createYlgUI({ store, getContext, icon, escapeHtml: esc, avatars,
         if (isYlgMuted(forum(), post.bar)) return restriction(post.bar);
         const target = post.replies[view.replyTo - 2];
         const label = target ? `回复 ${view.replyTo} 楼 · ${esc(target.author)}` : '回复帖子';
-        return `${target ? `<div class="yl-target"><div><strong>${label}</strong><span>${esc(target.body)}</span></div>
+        return `${target ? `<div class="yl-target"><div><strong>${label}</strong><span>${stickers.render(target.body)}</span></div>
             <button data-action="yl-cancel-response" aria-label="取消回复">${icon('close')}</button></div>` : ''}
             <form data-form="yl-comment" class="yl-comment"><textarea name="body" rows="1" maxlength="4000" required placeholder="说说你的看法…" aria-label="${label}">${esc(view.body)}</textarea>
-            <button class="yl-primary">${target ? '回复' : '评论'}</button></form>`;
+            ${stickers.button()}<button class="yl-primary">${target ? '回复' : '评论'}</button></form>`;
     }
 
     function inbox() {
@@ -284,7 +284,7 @@ export function createYlgUI({ store, getContext, icon, escapeHtml: esc, avatars,
             return `<article class="yl-mail">
                 <div class="yl-by">${avatar(item.author, { mine: item.mine })}<span>${esc(item.author)}${item.to ? ' 回复 ' + esc(item.to) : ''}</span>${item.mine ? '<b>我</b>' : ''}${barLink(item.bar, item.postId)}</div>
                 ${mute ? `<strong class="yl-warn">禁言通知 · ${isMuted ? '禁言中' : '已解除'}</strong>` : ''}
-                <p>${esc(item.body)}</p>
+                <p>${stickers.render(item.body)}</p>
                 ${post ? `<button class="yl-ref" data-action="yl-post" data-id="${esc(post.id)}">${esc(post.title)}</button>` : ''}
                 ${mute && isMuted ? `<button class="yl-link" data-action="yl-unmute" data-id="${esc(item.bar)}">手动解禁</button>` : ''}
                 ${!item.mine && !mute && !isMuted ? `<button class="yl-link" data-action="yl-reply" data-id="${esc(item.id)}">${icon('comment')}回复</button>` : ''}
@@ -356,13 +356,13 @@ export function createYlgUI({ store, getContext, icon, escapeHtml: esc, avatars,
                 title = '发帖';
                 break;
             case 'reply':
-                body = `<div class="yl-quote">${esc(view.message.author)} · ${esc(view.message.body)}</div>` + field('body', '回复', 4000, '回复这条消息', true);
+                body = `<div class="yl-quote">${esc(view.message.author)} · ${stickers.render(view.message.body)}</div>` + field('body', '回复', 4000, '回复这条消息', true);
                 title = '发送回复';
                 break;
         }
         return `<form class="ms-options yl-options" data-form="yl-${view.page}">
             <div class="tp-scroll tp-app-body">${body}</div>
-            <footer><button class="yl-primary">${title}</button></footer></form>`;
+            <footer>${view.page === 'publish' || view.page === 'reply' ? stickers.button() : ''}<button class="yl-primary">${title}</button></footer></form>`;
     }
 
     function render() {
